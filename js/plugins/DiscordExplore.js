@@ -747,12 +747,18 @@
     async function stopMusic() {
         if (!exploreAuthToken) return;
         try {
-            await fetch('/api/explore/music', {
+            const res = await fetch('/api/explore/music', {
                 method: 'DELETE',
                 headers: { 'Authorization': `Bearer ${exploreAuthToken}` }
             });
-            musicState = null;
-            _updateMusicOverlay();
+            if (res.ok) {
+                musicState = null;
+                _updateMusicOverlay();
+            } else {
+                // e.g. 403 when only the session owner may stop playback
+                console.warn('[Music] stop rejected:', res.status);
+                fetchMusicState();
+            }
         } catch (e) {
             console.error('[Music] stopMusic failed:', e);
         }
