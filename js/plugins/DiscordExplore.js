@@ -499,6 +499,100 @@
         setActivity(details, locationName, "lobby", "全域空間");
     }
 
+    function getClientPlatform() {
+        try {
+            const value = (discordSdk && discordSdk.platform)
+                || new URLSearchParams(window.location.search).get('platform');
+            return value === 'mobile' || value === 'desktop' ? value : 'unknown';
+        } catch (_) {
+            return 'unknown';
+        }
+    }
+
+    // 開機時間量測：每次啟動只回報一次（見 ExploreTelemetry.js）
+    let bootTelemetrySent = false;
+    function sendBootTelemetry() {
+        const telemetry = window.ExploreTelemetry;
+        if (bootTelemetrySent || !telemetry || !telemetry.isComplete()) return;
+        if (!socket || !socket.connected) return;
+        socket.emit('telemetry_boot', { phases: telemetry.snapshot() });
+        bootTelemetrySent = true;
+    }
+
+    // --- 重新驗證 ---
+    // 登入 token 存在 bot 的記憶體裡，bot 重啟後全部失效。
+    // 手上的 Discord access token 仍然有效，可以直接換一張新的 Explore token，不需要重開活動。
+    const SOCKET_REAUTH_DELAYS_MS = [1000, 3000, 8000, 15000, 30000, 60000];
+    let socketAuthRetryCount = 0;
+    let socketReauthTimer = null;
+    let exploreAuthRefreshPromise = null;
+
+    async function requestExploreAuthToken(discordToken) {
+        const res = await fetch(`/api/explore/auth/discord-token`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ discord_token: discordToken }),
+        });
+        const data = await res.json().catch(() => ({}));
+        return res.ok && data.auth_token ? data.auth_token : null;
+    }
+
+    function refreshExploreAuthToken() {
+        if (isDevMode || !auth || !auth.token) return Promise.resolve(false);
+        if (!exploreAuthRefreshPromise) {
+            exploreAuthRefreshPromise = (async () => {
+                try {
+                    let token = await requestExploreAuthToken(auth.token);
+                    if (!token && discordSdk) {
+                        // Discord token 也失效時才重新授權（prompt: none 不會跳出視窗）
+                        const { code } = await discordSdk.commands.authorize({
+                            client_id: clientId,
+                            response_type: "code",
+                            state: "",
+                            prompt: "none",
+                            scope: ["identify", "guilds", "rpc.activities.write"],
+                        });
+                        const response = await fetch(`/api/explore/authenticate`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ code }),
+                        });
+                        const renewed = await response.json().catch(() => ({}));
+                        if (response.ok && renewed.token) {
+                            auth = renewed;
+                            token = await requestExploreAuthToken(auth.token);
+                        }
+                    }
+                    if (!token) return false;
+                    exploreAuthToken = token;
+                    return true;
+                } catch (e) {
+                    console.warn("Explore re-authentication failed", e);
+                    return false;
+                } finally {
+                    exploreAuthRefreshPromise = null;
+                }
+            })();
+        }
+        return exploreAuthRefreshPromise;
+    }
+
+    function scheduleSocketReauth() {
+        if (socketReauthTimer) return;
+        if (socketAuthRetryCount >= SOCKET_REAUTH_DELAYS_MS.length) {
+            showHint("與伺服器的連線中斷，請重新開啟活動", 0);
+            return;
+        }
+        const delay = SOCKET_REAUTH_DELAYS_MS[socketAuthRetryCount++];
+        socketReauthTimer = setTimeout(async () => {
+            socketReauthTimer = null;
+            const refreshed = await refreshExploreAuthToken();
+            if (!socket) return;
+            if (refreshed) socket.connect();
+            else scheduleSocketReauth();
+        }, delay);
+    }
+
     function connectSocket() {
         if (typeof io === 'undefined') {
             console.error("Socket.IO not loaded");
@@ -513,15 +607,28 @@
         socket = io(undefined, {
             // Use default because our url mapping routes /socket.io to the right place
             // path: '/explore/socket.io',
-            auth: { token: exploreAuthToken }
+            // 每次（重新）連線都讀取最新的 token：bot 重啟後舊 token 會失效
+            auth: (cb) => cb({ token: exploreAuthToken, platform: getClientPlatform() })
         });
 
         socket.on('connect', () => {
             console.log("Socket connected");
+            socketAuthRetryCount = 0;
             // 重連時自動重新加入房間（首次連線在等待室不加入）
             emitJoinCurrentGuild();
             fetchMusicState();
+            sendBootTelemetry();
         });
+
+        socket.on('connect_error', (error) => {
+            // socket.active 為 true 代表暫時性失敗，socket.io 會自己重試
+            if (!socket || socket.active) return;
+            // 伺服器拒絕連線：通常是 bot 重啟後登入 token 失效，換新 token 後手動重連
+            console.warn("Socket connection denied:", error && error.message);
+            scheduleSocketReauth();
+        });
+
+        if (window.ExploreTelemetry) window.ExploreTelemetry.onReady(sendBootTelemetry);
 
         socket.on('joined', (data) => {
             myUserId = data.user_id;
@@ -3105,7 +3212,7 @@
         if (event.key === '4') { currentZ = 3; _updateEditorToolbar(); }
     });
 
-    async function authenticatedRequest(path, options = {}) {
+    async function authenticatedRequest(path, options = {}, isRetry = false) {
         if (!exploreAuthToken) {
             const error = new Error("Explore 尚未完成 Discord 驗證。");
             error.status = 401;
@@ -3121,6 +3228,10 @@
             headers.set("Content-Type", "application/json");
         }
         const response = await fetch(`${url.pathname}${url.search}`, { ...options, headers });
+        // 401 代表請求沒有被處理（token 失效），換新 token 後重送一次是安全的
+        if (response.status === 401 && !isRetry && await refreshExploreAuthToken()) {
+            return authenticatedRequest(path, options, true);
+        }
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
             const error = new Error(data.error || `Request failed (${response.status})`);
