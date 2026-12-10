@@ -14,6 +14,10 @@
  *
  * 家具畫在 tilemap 上（和角色一起依 y 排序），不是地圖事件；
  * 佔地格會擋住玩家與地圖事件，物件剛好放在腳下時不會把人卡住。
+ *
+ * 座位：目錄裡 seat: true 的家具，佔地最下排每一格可以坐一個人。
+ * 面向座位按確定鍵，或點座位走過去，就會坐下；按方向鍵、確定鍵或點地圖起身。
+ * 誰坐在哪裡由伺服器決定（seat_take／seat_leave），其他玩家看得到坐姿。
  */
 
 (() => {
@@ -46,6 +50,15 @@
         not_found: N_("這個物件已經不在了"),
         not_owner: N_("只能收回自己放的物件"),
     };
+
+    const SEAT_MESSAGES = {
+        occupied: N_("這個位子有人坐了"),
+        too_far: N_("再走近一點才能坐"),
+        not_a_seat: N_("這裡不能坐"),
+        not_in_room: N_("還沒進入房間，等一下再坐"),
+    };
+    // 坐著時畫面往上提幾個像素，看起來像坐在椅面上
+    const SEAT_LIFT = 10;
 
     let catalog = null; // { categories: [{id, name}], items: Map<id, item> }
     let catalogPromise = null;
@@ -97,6 +110,7 @@
                 h,
                 fw: Math.max(1, Number(entry.fw) || w),
                 fh: Math.max(1, Number(entry.fh) || h),
+                seat: Boolean(entry.seat),
             });
         }
         const categories = ((raw && raw.categories) || [])
@@ -189,6 +203,18 @@
 
     const canRemove = (object) => Boolean(space.decor && (space.decor.can_manage || isMine(object)));
 
+    /** (x, y) 是可以坐的格子時回傳那件家具：有 seat 的家具，佔地最下排。 */
+    function seatAt(x, y) {
+        const object = objectAtCell(x, y);
+        const item = itemOf(object);
+        if (!item || !item.seat) return null;
+        return y === object.y + item.fh - 1 ? object : null;
+    }
+
+    const isRemotePlayer = (character) => Boolean(character && character._eventData
+        && typeof character._eventData.uniqueId === "string"
+        && character._eventData.uniqueId.startsWith("explore_remote_player:"));
+
     /** 點的那一格當作佔地底排的中間。 */
     const anchorForTap = (item, tx, ty) => ({ x: tx - Math.floor((item.fw - 1) / 2), y: ty - (item.fh - 1) });
 
@@ -237,6 +263,8 @@
     }
 
     function clear() {
+        clearSelfSeat();
+        pendingSeat = null;
         space.guildId = null;
         space.objects = new Map();
         space.decor = null;
@@ -280,6 +308,160 @@
         if (!isCurrent(data)) return;
         hint(tr(MESSAGES[data.code] || N_("無法完成佈置")));
     }
+
+    // --- 座位 ---
+
+    let pendingSeat = null; // 送出 seat_take、還沒收到回覆：{ x, y, origin, at }
+
+    function clearSelfSeat() {
+        if (typeof $gamePlayer === "undefined" || !$gamePlayer) return;
+        $gamePlayer._exploreSeat = null;
+        $gamePlayer._exploreSeatOrigin = null;
+    }
+
+    /** 想坐 (x, y)：是座位就送出請求並回傳 true（這次按鍵或點擊就算用掉了）。 */
+    function trySit(x, y) {
+        if (!isSpaceActive() || isCapturingInput() || !seatAt(x, y)) return false;
+        if (pendingSeat && performance.now() - pendingSeat.at < 3000) return true;
+        pendingSeat = { x, y, origin: { x: $gamePlayer.x, y: $gamePlayer.y }, at: performance.now() };
+        emit("seat_take", { x, y });
+        return true;
+    }
+
+    function onSelfSeated(data) {
+        if (!isCurrent(data) || !$gamePlayer) return;
+        const x = Number(data.x);
+        const y = Number(data.y);
+        const origin = pendingSeat && pendingSeat.x === x && pendingSeat.y === y
+            ? pendingSeat.origin
+            : ($gamePlayer._exploreSeatOrigin || { x: $gamePlayer.x, y: $gamePlayer.y });
+        pendingSeat = null;
+        $gameTemp.clearDestination();
+        $gamePlayer.setPosition(x, y);
+        $gamePlayer.setDirection(Number(data.direction) || 2);
+        $gamePlayer._exploreSeat = { x, y };
+        $gamePlayer._exploreSeatOrigin = origin;
+        hint(tr("坐下了。按方向鍵或點地圖就會起身"));
+    }
+
+    /** 伺服器讓自己起身（例如座位被收走）：留在原地。 */
+    function onSelfStood(data) {
+        if (!isCurrent(data)) return;
+        clearSelfSeat();
+    }
+
+    function onSeatError(data) {
+        if (!isCurrent(data)) return;
+        pendingSeat = null;
+        // 重新連線後補坐失敗（位子被別人坐走）：在本機起身
+        if ($gamePlayer && $gamePlayer._exploreSeat) standUp(0);
+        hint(tr(SEAT_MESSAGES[data.code] || N_("這裡不能坐")));
+    }
+
+    /** 重新加入房間時伺服器把座位清掉了；還坐著就再坐一次。 */
+    function onJoined() {
+        const seat = $gamePlayer && $gamePlayer._exploreSeat;
+        if (seat && isSpaceActive()) emit("seat_take", { x: seat.x, y: seat.y });
+    }
+
+    function isFreeCell(x, y) {
+        if (!$gameMap.isValid(x, y)) return false;
+        if (![2, 4, 6, 8].some((d) => $gameMap.isPassable(x, y, d))) return false;
+        if (objectAtCell(x, y)) return false;
+        return !$gameMap.eventsXyNt(x, y).some((event) => event.isNormalPriority());
+    }
+
+    /** 起身：優先站到按的方向，其次是走過來的那一格，再其次任何一個空的鄰格。 */
+    function standUp(direction) {
+        const player = $gamePlayer;
+        const seat = player && player._exploreSeat;
+        if (!seat) return;
+        const step = (d) => ({ x: $gameMap.roundXWithDirection(seat.x, d), y: $gameMap.roundYWithDirection(seat.y, d) });
+        const candidates = [];
+        if (direction > 0) candidates.push(step(direction));
+        if (player._exploreSeatOrigin) candidates.push(player._exploreSeatOrigin);
+        for (const d of [2, 4, 6, 8]) candidates.push(step(d));
+        const near = (cell) => Math.abs(cell.x - seat.x) + Math.abs(cell.y - seat.y) <= 2;
+        // 四周都被擋住時就站在原地（站在家具上可以走出去，不會卡死）
+        const exit = candidates.find((cell) => near(cell) && isFreeCell(cell.x, cell.y)) || seat;
+        clearSelfSeat();
+        player.setPosition(exit.x, exit.y);
+        if (direction > 0) player.setDirection(direction);
+        emit("seat_leave", { x: exit.x, y: exit.y, direction: player.direction() });
+    }
+
+    // 面向座位按確定鍵
+    const _Game_Player_triggerButtonAction = Game_Player.prototype.triggerButtonAction;
+    Game_Player.prototype.triggerButtonAction = function () {
+        if (_Game_Player_triggerButtonAction.call(this)) return true;
+        if (!Input.isTriggered("ok")) return false;
+        const x = $gameMap.roundXWithDirection(this.x, this.direction());
+        const y = $gameMap.roundYWithDirection(this.y, this.direction());
+        return trySit(x, y);
+    };
+
+    // 點座位：走到旁邊、面向座位時坐下
+    const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
+    Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
+        if (trySit(x2, y2)) {
+            $gameTemp.clearDestination();
+            return true;
+        }
+        return _Game_Player_triggerTouchActionD2.call(this, x2, y2);
+    };
+
+    // 坐著時不走路；方向鍵、確定鍵或點地圖就起身（點地圖的話起身後繼續走過去）
+    const _Game_Player_moveByInput = Game_Player.prototype.moveByInput;
+    Game_Player.prototype.moveByInput = function () {
+        if (!this._exploreSeat) {
+            _Game_Player_moveByInput.call(this);
+            return;
+        }
+        if (this.isMoving() || !this.canMove()) return;
+        const direction = this.getInputDirection();
+        if (direction > 0 || Input.isTriggered("ok")) {
+            standUp(direction);
+            return;
+        }
+        if (!$gameTemp.isDestinationValid()) return;
+        const seat = this._exploreSeat;
+        const tappedOwnSeat = $gameTemp.destinationX() === seat.x && $gameTemp.destinationY() === seat.y;
+        standUp(0);
+        if (tappedOwnSeat) {
+            $gameTemp.clearDestination();
+            return;
+        }
+        // 這一格沒有開始移動的話，引擎會把點地圖的目的地清掉，所以起身後馬上接著走
+        _Game_Player_moveByInput.call(this);
+    };
+
+    const _Game_Player_performTransfer = Game_Player.prototype.performTransfer;
+    Game_Player.prototype.performTransfer = function () {
+        if (this.isTransferring()) clearSelfSeat();
+        _Game_Player_performTransfer.call(this);
+    };
+
+    // 坐著的人要畫在椅子前面：排序用的 y 移到家具底邊之後，畫面位置再用 pivot 拉回來並往上提
+    const _Sprite_Character_updatePosition = Sprite_Character.prototype.updatePosition;
+    Sprite_Character.prototype.updatePosition = function () {
+        _Sprite_Character_updatePosition.call(this);
+        if (this._character && this._character._exploreSeat) {
+            const sortOffset = this._character.shiftY() + 1;
+            this.y += sortOffset;
+            this.pivot.y = sortOffset + SEAT_LIFT;
+            this._exploreSeatPivot = true;
+        } else if (this._exploreSeatPivot) {
+            this.pivot.y = 0;
+            this._exploreSeatPivot = false;
+        }
+    };
+
+    // 其他玩家是「在角色下方」的事件（才不會擋路），畫的時候要和自己、家具一樣依 y 排前後
+    const _Game_Event_screenZ = Game_Event.prototype.screenZ;
+    Game_Event.prototype.screenZ = function () {
+        if (isRemotePlayer(this)) return 3;
+        return _Game_Event_screenZ.call(this);
+    };
 
     // --- 擺放與收回 ---
 
@@ -436,6 +618,7 @@
         if (_Game_CharacterBase_isCollidedWithCharacters.call(this, x, y)) return true;
         // 其他玩家的位置由他們自己的遊戲決定，這裡只擋自己與地圖事件
         if (this !== $gamePlayer && !(this instanceof Game_Event)) return false;
+        if (isRemotePlayer(this)) return false;
         if (!isSpaceActive() || !objectAtCell(x, y)) return false;
         // 物件剛好放在腳下（或被圍住）時不要把人卡死
         return !objectAtCell(this.x, this.y);
@@ -656,11 +839,16 @@
         onRemoved,
         onSettings,
         onError,
+        onSelfSeated,
+        onSelfStood,
+        onSeatError,
+        onJoined,
         closePanel,
         isCapturingInput,
         objectAtCell,
         // 冒煙測試與除錯用：模擬點地圖上的一格
         tapCell: (x, y) => handleMapTap(Number(x), Number(y)),
+        seatAt: (x, y) => Boolean(seatAt(Number(x), Number(y))),
         snapshot: () => ({
             guildId: space.guildId,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
