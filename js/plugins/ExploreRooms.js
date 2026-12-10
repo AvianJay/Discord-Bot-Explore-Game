@@ -27,6 +27,8 @@
  * 共同成長：大家在空間裡活動的時間（伺服器每分鐘替每位有在活動的玩家加一分鐘）
  * 累積起來，解鎖目錄裡有 unlock（小時）的家具。佈置面板上方顯示進度，
  * 還沒解鎖的家具有鎖頭、不能選；跨過門檻時房間裡每個人都會看到提示。
+ * 沒有佈置權限的人，左下角同一個位置是 🌱 按鈕，打開成長卡片看進度
+ * 和之後會解鎖的家具（只能看，不能擺）。
  */
 
 (() => {
@@ -99,6 +101,7 @@
     let cellIndexVersion = -1;
 
     let panelOpen = false;
+    let growthOpen = false; // 成長卡片（沒有佈置權限的人用）
     let tool = null; // { type: "place", itemId } | { type: "remove" } | null
     let category = null;
     let mouse = null; // 滑鼠在畫布上的位置（觸控裝置沒有，就不顯示預覽）
@@ -316,6 +319,7 @@
 
     const growthMinutes = () => (space.growth ? space.growth.minutes : 0);
     const isUnlocked = (item) => !item.unlock || growthMinutes() >= item.unlock * 60;
+    const hasLocks = () => Boolean(catalog && [...catalog.items.values()].some((item) => item.unlock));
 
     /** 還沒解鎖的家具裡門檻最低的一件；全部解鎖時回傳 null。 */
     function nextUnlock() {
@@ -353,6 +357,7 @@
         const unlocked = (Array.isArray(data.unlocked) ? data.unlocked : [])
             .map((id) => (catalog ? catalog.items.get(String(id)) : null))
             .filter(Boolean);
+        renderGrowthCard();
         if (!unlocked.length) {
             renderGrowth(); // 只更新進度列：重畫整個格子會把捲動位置拉回最上面
             return;
@@ -993,30 +998,49 @@
     // --- 佈置面板（DOM，和地圖編輯器同一種抽屜） ---
 
     const BUTTON_STYLE = "background:rgba(255,255,255,0.12);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px";
+    // 左下角 dock 的抽屜：外框只佔按鈕大小，面板從按鈕右邊滑出來
+    const DOCK_SHELL_STYLE = [
+        "position:fixed", "left:14px", "bottom:200px",
+        "width:52px", "height:52px",
+        "z-index:9997", "display:none",
+        "pointer-events:none", "font-family:sans-serif", "user-select:none",
+    ].join(";");
+    const DOCK_PANEL_STYLE = "position:absolute;left:64px;bottom:0;transform:translateX(-12px);opacity:0;transition:transform 220ms ease, opacity 220ms ease;pointer-events:none;background:linear-gradient(135deg, rgba(22,30,24,0.96), rgba(44,62,46,0.93));color:#fff;border-radius:16px;padding:12px;box-shadow:0 18px 38px rgba(0,0,0,0.42);border:1px solid rgba(255,255,255,0.1);max-width:calc(100vw - 96px);box-sizing:border-box";
+    const DOCK_LAUNCHER_STYLE = "position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(120,200,120,0.28));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0";
+    const DOCK_ICON_STYLE = "font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,0.35)";
+
+    /** 共同成長的進度列（文字、進度條、下一件）；prefix 是 ed（佈置面板）或 eg（成長卡片）。 */
+    const growthRowHtml = (prefix) => `
+    <div id="${prefix}-growth-text" style="font-weight:600"></div>
+    <div style="height:5px;border-radius:3px;background:rgba(255,255,255,0.14);margin:4px 0 3px;overflow:hidden">
+      <div id="${prefix}-growth-bar" style="height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#6fcf7f,#d6f27c);transition:width 400ms ease"></div>
+    </div>
+    <div id="${prefix}-growth-next" style="opacity:0.72"></div>`;
+
+    /** 面板上的操作不要穿透到遊戲（避免誤放家具或誤觸移動），按鈕也不要搶走鍵盤焦點。 */
+    function shieldFromGame(shell) {
+        for (const name of ["mousedown", "mouseup", "touchstart", "touchend", "contextmenu", "wheel", "click"]) {
+            shell.addEventListener(name, (event) => event.stopPropagation());
+        }
+        // 按鈕不要搶走鍵盤焦點，不然方向鍵會失效
+        shell.addEventListener("mousedown", (event) => {
+            if (event.target && event.target.tagName !== "INPUT") event.preventDefault();
+        });
+    }
 
     function ensurePanel() {
         let shell = document.getElementById("explore-decor-shell");
         if (shell) return shell;
         shell = document.createElement("div");
         shell.id = "explore-decor-shell";
-        shell.style.cssText = [
-            "position:fixed", "left:14px", "bottom:200px",
-            "width:52px", "height:52px",
-            "z-index:9997", "display:none",
-            "pointer-events:none", "font-family:sans-serif", "user-select:none",
-        ].join(";");
+        shell.style.cssText = DOCK_SHELL_STYLE;
         shell.innerHTML = `
-<div id="ed-panel" style="position:absolute;left:64px;bottom:0;transform:translateX(-12px);opacity:0;transition:transform 220ms ease, opacity 220ms ease;pointer-events:none;background:linear-gradient(135deg, rgba(22,30,24,0.96), rgba(44,62,46,0.93));color:#fff;border-radius:16px;padding:12px;box-shadow:0 18px 38px rgba(0,0,0,0.42);border:1px solid rgba(255,255,255,0.1);width:300px;max-width:calc(100vw - 96px);box-sizing:border-box">
+<div id="ed-panel" style="${DOCK_PANEL_STYLE};width:300px">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
     <span id="ed-title" style="font-weight:700;font-size:13px"></span>
     <span id="ed-count" style="font-size:11px;opacity:0.7;white-space:nowrap"></span>
   </div>
-  <div id="ed-growth" style="display:none;margin-bottom:9px;font-size:11px">
-    <div id="ed-growth-text" style="font-weight:600"></div>
-    <div style="height:5px;border-radius:3px;background:rgba(255,255,255,0.14);margin:4px 0 3px;overflow:hidden">
-      <div id="ed-growth-bar" style="height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#6fcf7f,#d6f27c);transition:width 400ms ease"></div>
-    </div>
-    <div id="ed-growth-next" style="opacity:0.72"></div>
+  <div id="ed-growth" style="display:none;margin-bottom:9px;font-size:11px">${growthRowHtml("ed")}
   </div>
   <div style="display:flex;gap:4px;align-items:center;margin-bottom:8px">
     <div id="ed-tabs" style="display:flex;gap:4px;flex:1;min-width:0"></div>
@@ -1029,19 +1053,11 @@
     <span id="ed-member-label"></span>
   </label>
 </div>
-<button id="ed-launcher" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(120,200,120,0.28));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0">
-  <span style="font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,0.35)">🪑</span>
+<button id="ed-launcher" style="${DOCK_LAUNCHER_STYLE}">
+  <span style="${DOCK_ICON_STYLE}">🪑</span>
 </button>`;
         document.body.appendChild(shell);
-
-        // 面板上的操作不要穿透到遊戲（避免誤放家具或誤觸移動）
-        for (const name of ["mousedown", "mouseup", "touchstart", "touchend", "contextmenu", "wheel", "click"]) {
-            shell.addEventListener(name, (event) => event.stopPropagation());
-        }
-        // 按鈕不要搶走鍵盤焦點，不然方向鍵會失效
-        shell.addEventListener("mousedown", (event) => {
-            if (event.target && event.target.tagName !== "INPUT") event.preventDefault();
-        });
+        shieldFromGame(shell);
 
         document.getElementById("ed-launcher").onclick = () => (panelOpen ? closePanel() : openPanel());
         document.getElementById("ed-remove").onclick = () => {
@@ -1063,7 +1079,9 @@
         hint(tr("選一件家具，再點地圖擺放；右鍵取消選取"));
     }
 
+    /** 關掉佈置面板；成長卡片也一起關（打開圖塊編輯器時 DiscordExplore 會呼叫這裡）。 */
     function closePanel() {
+        closeGrowthCard();
         if (!panelOpen && !tool) return;
         panelOpen = false;
         tool = null;
@@ -1112,6 +1130,34 @@
         return box;
     }
 
+    const lockedTitle = (item) =>
+        tr("「{name}」要等大家在這裡累積 {hours} 小時才會解鎖", { name: tr(item.name), hours: item.unlock });
+
+    /** 家具格子裡的一格：還沒解鎖的變灰並標上要累積的小時數。title 與點下去的動作由呼叫端決定。 */
+    function itemTile(item, locked, selected) {
+        const button = document.createElement("button");
+        button.dataset.item = item.id;
+        if (locked) button.dataset.locked = "1";
+        button.style.cssText = [
+            "position:relative", "height:50px", "border-radius:8px", "padding:0",
+            `cursor:${locked ? "help" : "pointer"}`,
+            "display:flex", "align-items:center", "justify-content:center",
+            `border:2px solid ${selected ? "#5cffa9" : "transparent"}`,
+            `background:${selected ? "rgba(92,255,169,0.18)" : locked ? "rgba(0,0,0,0.22)" : "rgba(255,255,255,0.1)"}`,
+        ].join(";");
+        const thumb = thumbElement(item);
+        if (locked) thumb.style.filter = "grayscale(1) brightness(0.5)";
+        button.appendChild(thumb);
+        if (locked) {
+            // 數字是要累積的小時數；完整說明在 title 與點下去的提示
+            const tag = document.createElement("span");
+            tag.textContent = `🔒${item.unlock}`;
+            tag.style.cssText = "position:absolute;left:0;right:0;bottom:1px;font-size:10px;line-height:12px;color:#fff;text-shadow:0 1px 2px #000;text-align:center;white-space:nowrap;pointer-events:none";
+            button.appendChild(tag);
+        }
+        return button;
+    }
+
     function renderGrid() {
         const grid = document.getElementById("ed-grid");
         grid.textContent = "";
@@ -1119,29 +1165,8 @@
             if (item.category !== category) continue;
             const selected = Boolean(tool && tool.type === "place" && tool.itemId === item.id);
             const locked = !isUnlocked(item);
-            const button = document.createElement("button");
-            button.title = locked
-                ? tr("「{name}」要等大家在這裡累積 {hours} 小時才會解鎖", { name: tr(item.name), hours: item.unlock })
-                : tr(item.name);
-            button.dataset.item = item.id;
-            if (locked) button.dataset.locked = "1";
-            button.style.cssText = [
-                "position:relative", "height:50px", "border-radius:8px", "padding:0",
-                `cursor:${locked ? "help" : "pointer"}`,
-                "display:flex", "align-items:center", "justify-content:center",
-                `border:2px solid ${selected ? "#5cffa9" : "transparent"}`,
-                `background:${selected ? "rgba(92,255,169,0.18)" : locked ? "rgba(0,0,0,0.22)" : "rgba(255,255,255,0.1)"}`,
-            ].join(";");
-            const thumb = thumbElement(item);
-            if (locked) thumb.style.filter = "grayscale(1) brightness(0.5)";
-            button.appendChild(thumb);
-            if (locked) {
-                // 數字是要累積的小時數；完整說明在 title 與點下去的提示
-                const tag = document.createElement("span");
-                tag.textContent = `🔒${item.unlock}`;
-                tag.style.cssText = "position:absolute;left:0;right:0;bottom:1px;font-size:10px;line-height:12px;color:#fff;text-shadow:0 1px 2px #000;text-align:center;white-space:nowrap;pointer-events:none";
-                button.appendChild(tag);
-            }
+            const button = itemTile(item, locked, selected);
+            button.title = locked ? lockedTitle(item) : tr(item.name);
             button.onclick = locked
                 ? () => hint(button.title)
                 : () => selectTool(selected ? null : { type: "place", itemId: item.id });
@@ -1194,20 +1219,22 @@
         renderGrowth();
     }
 
-    /** 面板上方的共同成長進度：目前累積幾小時、離下一件還差多少。 */
+    /** 佈置面板上方的共同成長進度。 */
     function renderGrowth() {
         const row = document.getElementById("ed-growth");
         if (!row || !panelOpen) return;
-        const hasLocks = Boolean(catalog && [...catalog.items.values()].some((item) => item.unlock));
-        row.style.display = space.growth && hasLocks ? "block" : "none";
-        if (row.style.display === "none") return;
+        row.style.display = space.growth && hasLocks() ? "block" : "none";
+        if (row.style.display !== "none") fillGrowth("ed");
+    }
 
+    /** 進度列的內容：目前累積幾小時、離下一件還差多少。 */
+    function fillGrowth(prefix) {
         const minutes = growthMinutes();
-        document.getElementById("ed-growth-text").textContent =
+        document.getElementById(`${prefix}-growth-text`).textContent =
             tr("🌱 大家在這裡待了 {hours} 小時", { hours: formatHours(minutes) });
         const next = nextUnlock();
-        const detail = document.getElementById("ed-growth-next");
-        const bar = document.getElementById("ed-growth-bar");
+        const detail = document.getElementById(`${prefix}-growth-next`);
+        const bar = document.getElementById(`${prefix}-growth-bar`);
         if (!next) {
             detail.textContent = tr("所有家具都解鎖了");
             bar.style.width = "100%";
@@ -1226,7 +1253,90 @@
         bar.style.width = `${Math.round(Math.max(0.02, Math.min(1, ratio)) * 100)}%`;
     }
 
+    // --- 成長卡片（沒有佈置權限的人看共同成長用；只能看，不能擺） ---
+
+    const canViewGrowth = () => Boolean(isSpaceActive() && !canDecorate() && space.growth && hasLocks());
+
+    function ensureGrowthCard() {
+        let shell = document.getElementById("explore-growth-shell");
+        if (shell) return shell;
+        shell = document.createElement("div");
+        shell.id = "explore-growth-shell";
+        shell.style.cssText = DOCK_SHELL_STYLE;
+        shell.innerHTML = `
+<div id="eg-panel" style="${DOCK_PANEL_STYLE};width:280px">
+  <div id="eg-title" style="font-weight:700;font-size:13px;margin-bottom:8px"></div>
+  <div style="margin-bottom:9px;font-size:11px">${growthRowHtml("eg")}
+  </div>
+  <div id="eg-grid" style="display:grid;grid-template-columns:repeat(5, 1fr);gap:6px"></div>
+  <div id="eg-about" style="font-size:11px;opacity:0.72;margin-top:8px;line-height:1.5"></div>
+</div>
+<button id="eg-launcher" style="${DOCK_LAUNCHER_STYLE}">
+  <span style="${DOCK_ICON_STYLE}">🌱</span>
+</button>`;
+        document.body.appendChild(shell);
+        shieldFromGame(shell);
+        document.getElementById("eg-launcher").onclick = () => (growthOpen ? closeGrowthCard() : openGrowthCard());
+        return shell;
+    }
+
+    function openGrowthCard() {
+        if (!canViewGrowth()) return;
+        const b = bridge();
+        if (b && typeof b.closeEditor === "function") b.closeEditor();
+        growthOpen = true;
+        renderGrowthCard();
+    }
+
+    function closeGrowthCard() {
+        if (!growthOpen) return;
+        growthOpen = false;
+        renderGrowthCard();
+    }
+
+    /** 進度列加上所有要解鎖的家具（依門檻排）；點一格只會說明，不會拿起來。 */
+    function renderGrowthCard() {
+        const shell = document.getElementById("explore-growth-shell");
+        if (!shell) return;
+        const panel = document.getElementById("eg-panel");
+        panel.style.transform = growthOpen ? "translateX(0)" : "translateX(-12px)";
+        panel.style.opacity = growthOpen ? "1" : "0";
+        panel.style.pointerEvents = growthOpen ? "auto" : "none";
+        document.getElementById("eg-launcher").title = tr("空間成長");
+        if (!growthOpen || !catalog) return;
+
+        document.getElementById("eg-title").textContent = tr("空間成長");
+        fillGrowth("eg");
+        document.getElementById("eg-about").textContent =
+            tr("大家一起在這裡的時間會累積起來，解鎖新家具給能佈置的人擺放");
+        const grid = document.getElementById("eg-grid");
+        grid.textContent = "";
+        const items = [...catalog.items.values()].filter((item) => item.unlock).sort((a, b) => a.unlock - b.unlock);
+        for (const item of items) {
+            const locked = !isUnlocked(item);
+            const button = itemTile(item, locked, false);
+            button.title = locked ? lockedTitle(item) : tr("「{name}」已經解鎖了", { name: tr(item.name) });
+            button.onclick = () => hint(button.title);
+            grid.appendChild(button);
+        }
+    }
+
+    function refreshGrowthCard() {
+        const visible = canViewGrowth();
+        if (!visible && !document.getElementById("explore-growth-shell")) return;
+        const shell = ensureGrowthCard();
+        if (!visible) growthOpen = false;
+        const display = visible ? "block" : "none";
+        if (shell.style.display !== display) {
+            shell.style.display = display;
+            const b = bridge();
+            if (b && typeof b.layoutDock === "function") b.layoutDock();
+        }
+        renderGrowthCard();
+    }
+
     function refresh() {
+        refreshGrowthCard();
         const visible = canDecorate() && isSpaceActive();
         if (!visible && !document.getElementById("explore-decor-shell")) return;
         const shell = ensurePanel();
@@ -1449,6 +1559,7 @@
             decor: space.decor ? { ...space.decor } : null,
             growth: space.growth ? { ...space.growth } : null,
             panelOpen,
+            growthOpen,
             tool: tool ? { ...tool } : null,
             catalogLoaded: Boolean(catalog),
             board: {
