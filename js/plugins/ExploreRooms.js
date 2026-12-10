@@ -170,7 +170,16 @@
         return found;
     }
 
-    const isMine = (object) => Boolean(space.userId && String(object.placed_by) === space.userId);
+    function myUserId() {
+        if (space.userId) return space.userId;
+        const b = bridge();
+        return b && typeof b.userId === "function" ? b.userId() : null;
+    }
+
+    const isMine = (object) => {
+        const userId = myUserId();
+        return Boolean(userId && String(object.placed_by) === String(userId));
+    };
 
     function myObjectCount() {
         let count = 0;

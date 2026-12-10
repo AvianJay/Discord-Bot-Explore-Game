@@ -469,6 +469,8 @@
         auth = { token: session.discord_token };
         exploreAuthToken = session.auth_token;
         if (session.user && session.user.name) myName = session.user.name;
+        // 加入房間前就知道自己是誰（家具「是不是我放的」要用）；joined 事件會再給一次同樣的值
+        if (session.user && session.user.id != null) myUserId = String(session.user.id);
         // 語言跟隨 Yee Bot 的設定；字串表在引擎開機期間一併載入
         if (session.user && session.user.locale && window.ExploreI18n) {
             localeReady = window.ExploreI18n.setLocale(session.user.locale).catch(() => null);
@@ -3510,6 +3512,7 @@
         request: authenticatedRequest,
         isAuthenticated: () => Boolean(exploreAuthToken),
         isDevMode: () => Boolean(isDevMode),
+        userId: () => (myUserId != null ? String(myUserId) : null),
         emit: (event, data) => {
             if (BRIDGE_SOCKET_EVENTS.has(event)) safeEmit(event, data);
         },
