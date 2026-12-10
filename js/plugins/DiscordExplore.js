@@ -891,6 +891,7 @@
         socket.on('note_posted', (data) => roomsHook('onNotePosted', data));
         socket.on('note_removed', (data) => roomsHook('onNoteRemoved', data));
         socket.on('note_error', (data) => roomsHook('onNoteError', data));
+        socket.on('space_growth', (data) => roomsHook('onSpaceGrowth', data));
 
         // Chat events
         socket.on('chat_message', (data) => {
