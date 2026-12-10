@@ -1305,7 +1305,7 @@
         document.getElementById("eg-launcher").title = tr("空間成長");
         if (!growthOpen || !catalog) return;
 
-        document.getElementById("eg-title").textContent = tr("🌱 空間成長");
+        document.getElementById("eg-title").textContent = tr("空間成長");
         fillGrowth("eg");
         document.getElementById("eg-about").textContent =
             tr("大家一起在這裡的時間會累積起來，解鎖新家具給能佈置的人擺放");
