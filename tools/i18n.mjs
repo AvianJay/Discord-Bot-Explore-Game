@@ -78,6 +78,10 @@ function collectSystem(add) {
   for (const key of ["elements", "skillTypes", "weaponTypes", "armorTypes", "equipTypes"]) {
     for (const term of system[key]) add(term, "system", key);
   }
+  // 家具目錄不是 RPG Maker 的資料，但名稱一樣在遊戲裡顯示
+  const furniture = readJson("data/ExploreFurniture.json");
+  for (const category of furniture.categories || []) add(category.name, "system", `家具分類 ${category.id}`);
+  for (const item of furniture.items || []) add(item.name, "system", `家具 ${item.id}`);
 }
 
 function collectDatabase(add) {
