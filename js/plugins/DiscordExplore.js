@@ -767,6 +767,7 @@
             myUserId = data.user_id;
             if (data.level != null) myLevel = Number(data.level);
             if (data.skin_id != null) applySkinToSelf(data.skin_id);
+            roomsHook('onJoined');
         });
 
         socket.on('room_state', (data) => {
@@ -802,6 +803,8 @@
         socket.on('user_moved', (data) => {
             if (!data || String(data.guild_id) !== String(currentGuildId)) return;
             const player = upsertRemotePlayerState(data);
+            // 離開座位那一格就是起身了（伺服器也是這樣判斷）
+            if (player && player.seat && (player.x !== player.seat.x || player.y !== player.seat.y)) player.seat = null;
             if (!onlinePlayersVisible || !player) return;
             if (isRemotePlayerOnCurrentMap(player)) {
                 movePlayer(player);
@@ -882,6 +885,9 @@
         socket.on('object_removed', (data) => roomsHook('onRemoved', data));
         socket.on('space_settings', (data) => roomsHook('onSettings', data));
         socket.on('decor_error', (data) => roomsHook('onError', data));
+        socket.on('user_seated', (data) => handleSeatChange(data, true));
+        socket.on('user_stood', (data) => handleSeatChange(data, false));
+        socket.on('seat_error', (data) => roomsHook('onSeatError', data));
 
         // Chat events
         socket.on('chat_message', (data) => {
@@ -2075,7 +2081,26 @@
             direction: user && user.direction != null ? Number(user.direction) : (fallback.direction ?? null),
             moveSpeed: (user && user.moveSpeed) ?? fallback.moveSpeed ?? null,
             moveFrequency: (user && user.moveFrequency) ?? fallback.moveFrequency ?? null,
+            // 坐在家具上的位置（ExploreRooms.js）；事件裡沒有這個欄位時沿用之前的狀態
+            seat: normalizeSeat(user && Object.prototype.hasOwnProperty.call(user, "seat") ? user.seat : fallback.seat),
         };
+    }
+
+    function normalizeSeat(seat) {
+        if (!seat || !Number.isFinite(Number(seat.x)) || !Number.isFinite(Number(seat.y))) return null;
+        return { x: Number(seat.x), y: Number(seat.y) };
+    }
+
+    /** 有人坐下或起身；自己的交給 ExploreRooms，其他人的更新遠端角色。 */
+    function handleSeatChange(data, seated) {
+        if (!data || String(data.guild_id) !== String(currentGuildId)) return;
+        if (myUserId && String(data.user_id) === String(myUserId)) {
+            roomsHook(seated ? 'onSelfSeated' : 'onSelfStood', data);
+            return;
+        }
+        const player = upsertRemotePlayerState({ ...data, seat: seated ? { x: data.x, y: data.y } : null });
+        if (!onlinePlayersVisible || !player) return;
+        if (isRemotePlayerOnCurrentMap(player)) spawnPlayer(player);
     }
 
     function upsertRemotePlayerState(user) {
@@ -2374,6 +2399,7 @@
             character._stepAnime = false;
             character._moveSpeed = 4;
             character._isBusy = false;
+            character._exploreSeat = user.seat ? { ...user.seat } : null;
             entry = otherPlayers[userId] = { character, sprite: null, skin_id: skinId, name: displayName, uniqueId };
             attachSpriteForUserId(userId);
         } else {
@@ -2383,6 +2409,7 @@
             entry.character.setImage(characterName, characterIndex);
             if (Number.isFinite(x) && Number.isFinite(y)) entry.character.locate(x, y);
             if (direction != null && Number.isFinite(direction)) entry.character.setDirection(direction);
+            entry.character._exploreSeat = user.seat ? { ...user.seat } : null;
             if (entry.character && entry.character.event && entry.character.event()) {
                 entry.character.event().note = `<Name: ${displayName}>`;
                 if (typeof entry.character.initMetaMembers === "function") {
@@ -2427,6 +2454,7 @@
             console.log("Correcting position for", userId, "to", data.x, data.y);
             entry.character.setPosition(data.x, data.y);
         }
+        entry.character._exploreSeat = data.seat ? { ...data.seat } : null;
 
         // 刷新頭頂顯示 (名字/氣泡等)
         attachSpriteForUserId(userId);
@@ -3505,7 +3533,7 @@
     }
 
     // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
-    const BRIDGE_SOCKET_EVENTS = new Set(['object_place', 'object_remove', 'decor_settings']);
+    const BRIDGE_SOCKET_EVENTS = new Set(['object_place', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave']);
 
     // The token remains private; other plugins only receive a request capability.
     window.DiscordExploreBridge = Object.freeze({
