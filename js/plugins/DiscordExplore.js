@@ -888,6 +888,9 @@
         socket.on('user_seated', (data) => handleSeatChange(data, true));
         socket.on('user_stood', (data) => handleSeatChange(data, false));
         socket.on('seat_error', (data) => roomsHook('onSeatError', data));
+        socket.on('note_posted', (data) => roomsHook('onNotePosted', data));
+        socket.on('note_removed', (data) => roomsHook('onNoteRemoved', data));
+        socket.on('note_error', (data) => roomsHook('onNoteError', data));
 
         // Chat events
         socket.on('chat_message', (data) => {
@@ -3533,7 +3536,9 @@
     }
 
     // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
-    const BRIDGE_SOCKET_EVENTS = new Set(['object_place', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave']);
+    const BRIDGE_SOCKET_EVENTS = new Set([
+        'object_place', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave', 'note_post', 'note_remove',
+    ]);
 
     // The token remains private; other plugins only receive a request capability.
     window.DiscordExploreBridge = Object.freeze({
