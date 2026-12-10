@@ -1055,7 +1055,8 @@
 
     /** 左下角按鈕 dock:依可見狀態由下往上疊(音樂→聊天→編輯),避免互相重疊或留空 */
     function _layoutLeftDock() {
-        const slots = ['explore-music-shell', 'explore-chat-shell', 'explore-editor-shell', 'explore-decor-shell'];
+        // 佈置（能佈置的人）與成長卡片（其他人）同時只會顯示一個，見 ExploreRooms.js
+        const slots = ['explore-music-shell', 'explore-chat-shell', 'explore-editor-shell', 'explore-decor-shell', 'explore-growth-shell'];
         let bottom = 14;
         for (const id of slots) {
             const shell = document.getElementById(id);
