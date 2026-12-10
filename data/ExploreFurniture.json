@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "伺服器空間的家具目錄。後端用 id 與佔地（fw×fh）驗證擺放，遊戲用其餘欄位畫圖。sx/sy/w/h 以 48px 圖塊為單位，指向 img/tilesets 裡的圖；佔地置中對齊圖的底部。名稱是 zh-TW 原文，翻譯在 i18n/*.json。seat: true 的家具，佔地最下排的每一格都可以坐一個人。board: true 是留言簿，點開看這個空間的留言。layers 是疊在底圖上的圖塊（各 48px），dx/dy 以像素為單位、相對於底圖左上角。",
+  "_comment": "伺服器空間的家具目錄。後端用 id 與佔地（fw×fh）驗證擺放，遊戲用其餘欄位畫圖。sx/sy/w/h 以 48px 圖塊為單位，指向 img/tilesets 裡的圖；佔地置中對齊圖的底部。名稱是 zh-TW 原文，翻譯在 i18n/*.json。seat: true 的家具，佔地最下排的每一格都可以坐一個人。board: true 是留言簿，點開看這個空間的留言。layers 是疊在底圖上的圖塊（各 48px），dx/dy 以像素為單位、相對於底圖左上角。unlock 是空間要累積幾小時（大家在空間裡活動的時間加總）才能擺放，沒寫就是一開始就能擺；後端擺放時會檢查。",
   "categories": [
     { "id": "furniture", "name": "家具" },
     { "id": "decor", "name": "擺飾" }
@@ -32,6 +32,11 @@
         { "sheet": "Inside_C", "sx": 4, "sy": 8, "dx": 0, "dy": -14 },
         { "sheet": "Inside_C", "sx": 3, "sy": 9, "dx": 48, "dy": -16 }
       ] },
+    { "id": "feast_table", "name": "宴會長桌", "category": "furniture", "sheet": "Inside_B", "sx": 0, "sy": 14, "w": 2, "h": 1, "fw": 2, "fh": 1, "unlock": 8,
+      "layers": [
+        { "sheet": "Inside_C", "sx": 1, "sy": 4, "dx": 0, "dy": -14 },
+        { "sheet": "Inside_C", "sx": 7, "sy": 4, "dx": 48, "dy": -18 }
+      ] },
     { "id": "flower_table", "name": "花桌", "category": "decor", "sheet": "Inside_B", "sx": 4, "sy": 15, "w": 1, "h": 1, "fw": 1, "fh": 1 },
     { "id": "potted_plant", "name": "盆栽", "category": "decor", "sheet": "Inside_C", "sx": 7, "sy": 10, "w": 1, "h": 1, "fw": 1, "fh": 1 },
     { "id": "cactus", "name": "仙人掌", "category": "decor", "sheet": "Inside_C", "sx": 6, "sy": 10, "w": 1, "h": 1, "fw": 1, "fh": 1 },
@@ -46,6 +51,15 @@
     { "id": "teddy_bear_blue", "name": "藍衣泰迪熊", "category": "decor", "sheet": "Inside_C", "sx": 1, "sy": 14, "w": 1, "h": 1, "fw": 1, "fh": 1 },
     { "id": "doll", "name": "洋娃娃", "category": "decor", "sheet": "Inside_C", "sx": 3, "sy": 14, "w": 1, "h": 1, "fw": 1, "fh": 1 },
     { "id": "statue_silver", "name": "銀色雕像", "category": "decor", "sheet": "Inside_C", "sx": 9, "sy": 5, "w": 1, "h": 2, "fw": 1, "fh": 1 },
-    { "id": "statue_gold", "name": "金色雕像", "category": "decor", "sheet": "Inside_C", "sx": 10, "sy": 5, "w": 1, "h": 2, "fw": 1, "fh": 1 }
+    { "id": "statue_gold", "name": "金色雕像", "category": "decor", "sheet": "Inside_C", "sx": 10, "sy": 5, "w": 1, "h": 2, "fw": 1, "fh": 1 },
+    { "id": "fruit_basket", "name": "水果籃", "category": "decor", "sheet": "Inside_C", "sx": 1, "sy": 13, "w": 1, "h": 1, "fw": 1, "fh": 1, "unlock": 1 },
+    { "id": "gift_pile", "name": "禮物堆", "category": "decor", "sheet": "Inside_C", "sx": 6, "sy": 14, "w": 1, "h": 1, "fw": 1, "fh": 1, "unlock": 2 },
+    { "id": "hourglass", "name": "沙漏", "category": "decor", "sheet": "Inside_C", "sx": 3, "sy": 11, "w": 1, "h": 1, "fw": 1, "fh": 1, "unlock": 4 },
+    { "id": "gold_chest", "name": "金幣寶箱", "category": "decor", "sheet": "Inside_C", "sx": 1, "sy": 11, "w": 1, "h": 1, "fw": 1, "fh": 1, "unlock": 12 },
+    { "id": "armor_stand", "name": "盔甲架", "category": "decor", "sheet": "Inside_C", "sx": 9, "sy": 4, "w": 1, "h": 1, "fw": 1, "fh": 1, "unlock": 16 },
+    { "id": "knight_statue", "name": "騎士雕像", "category": "decor", "sheet": "Inside_C", "sx": 12, "sy": 5, "w": 1, "h": 2, "fw": 1, "fh": 1, "unlock": 24 },
+    { "id": "wizard_statue", "name": "巫師雕像", "category": "decor", "sheet": "Inside_C", "sx": 11, "sy": 5, "w": 1, "h": 2, "fw": 1, "fh": 1, "unlock": 48 },
+    { "id": "dragon_statue", "name": "飛龍雕像", "category": "decor", "sheet": "Inside_C", "sx": 11, "sy": 10, "w": 2, "h": 2, "fw": 2, "fh": 1, "unlock": 96 },
+    { "id": "monument", "name": "紀念碑", "category": "decor", "sheet": "Inside_C", "sx": 13, "sy": 10, "w": 3, "h": 2, "fw": 3, "fh": 1, "unlock": 168 }
   ]
 }
