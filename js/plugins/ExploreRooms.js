@@ -419,7 +419,20 @@
         }
         if (this.isMoving() || !this.canMove()) return;
         const direction = this.getInputDirection();
-        if (direction > 0 || Input.isTriggered("ok") || $gameTemp.isDestinationValid()) standUp(direction);
+        if (direction > 0 || Input.isTriggered("ok")) {
+            standUp(direction);
+            return;
+        }
+        if (!$gameTemp.isDestinationValid()) return;
+        const seat = this._exploreSeat;
+        const tappedOwnSeat = $gameTemp.destinationX() === seat.x && $gameTemp.destinationY() === seat.y;
+        standUp(0);
+        if (tappedOwnSeat) {
+            $gameTemp.clearDestination();
+            return;
+        }
+        // 這一格沒有開始移動的話，引擎會把點地圖的目的地清掉，所以起身後馬上接著走
+        _Game_Player_moveByInput.call(this);
     };
 
     const _Game_Player_performTransfer = Game_Player.prototype.performTransfer;
