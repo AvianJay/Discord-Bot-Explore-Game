@@ -82,7 +82,9 @@
             this._hintBitmap.textColor = "#ffffff";
             this._hintBitmap.outlineColor = "rgba(0, 0, 0, 0.5)";
             const ty = (h - LINE_HEIGHT) / 2;
-            this._hintBitmap.drawText(this._text, 0, ty, w, LINE_HEIGHT, "center");
+            // 整串與原文相同的提示會換成玩家的語言（見 ExploreI18n.js）
+            const text = window.ExploreI18n ? window.ExploreI18n.translate(this._text) : this._text;
+            this._hintBitmap.drawText(text, 0, ty, w, LINE_HEIGHT, "center");
         }
 
         // 透過 setter 設定，觸發 _onBitmapChange 更新貼圖
