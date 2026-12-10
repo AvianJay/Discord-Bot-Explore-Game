@@ -38,19 +38,27 @@
 (() => {
     "use strict";
 
+    // 遊戲語言跟著玩家的 Yee Bot 語言（ExploreI18n.js）；沒有載入時顯示原文
+    const tr = (source, params) => {
+        if (window.ExploreI18n) return window.ExploreI18n.t(source, params);
+        return String(source).replace(/\{(\w+)\}/g, (match, key) => (params && key in params ? String(params[key]) : match));
+    };
+    const N_ = (source) => source;
+    const gameLocale = () => (window.ExploreI18n ? window.ExploreI18n.locale() : undefined);
+
     const PLUGIN_NAME = "ExploreCasino";
     const BET_MIN = 50;
     const BET_MAX = 2000;
     const GAME_NAMES = {
-        roulette: "輪盤",
-        dice: "骰子",
-        coinflip: "猜硬幣",
-        scratchcard: "刮刮樂",
-        lottery: "彩票",
-        tower: "爬塔",
-        slots: "拉霸",
-        highlow: "比大小",
-        blackjack: "21 點",
+        roulette: N_("輪盤"),
+        dice: N_("骰子"),
+        coinflip: N_("猜硬幣"),
+        scratchcard: N_("刮刮樂"),
+        lottery: N_("彩票"),
+        tower: N_("爬塔"),
+        slots: N_("拉霸"),
+        highlow: N_("比大小"),
+        blackjack: N_("21 點"),
     };
 
     let devBalance = 10000;
@@ -83,7 +91,7 @@
     function jsonRequest(path, method = "GET", body = null) {
         const api = bridge();
         if (!api || typeof api.request !== "function") {
-            return Promise.reject(new Error("DiscordExplore 尚未初始化。"));
+            return Promise.reject(new Error(tr("DiscordExplore 尚未初始化。")));
         }
         return api.request(path, {
             method,
@@ -119,7 +127,7 @@
         return Promise.resolve({
             success: true,
             balance: devBalance,
-            currency_name: "測試全域幣",
+            currency_name: tr("測試全域幣"),
             bet_min: BET_MIN,
             bet_max: BET_MAX,
             active_rounds: [...devRounds.values()].filter(round => round.status === "active"),
@@ -137,13 +145,13 @@
             payout,
             profit: payout - bet,
             balance: devBalance,
-            currency_name: "測試全域幣",
+            currency_name: tr("測試全域幣"),
             result,
         });
     }
 
     function devPlay(payload) {
-        if (devBalance < payload.bet) return Promise.reject(new Error("測試餘額不足。"));
+        if (devBalance < payload.bet) return Promise.reject(new Error(tr("測試餘額不足。")));
         switch (payload.game) {
             case "roulette": {
                 const won = payload.bet_type === "black"
@@ -158,14 +166,14 @@
             case "coinflip":
                 return devSettle("coinflip", payload.bet, { side: payload.side, result: "heads", won: payload.side === "heads", multiplier: 1.9 }, payload.side === "heads" ? 1.9 : 0);
             case "scratchcard":
-                return devSettle("scratchcard", payload.bet, { prize_name: "小獎", grid: ["🍒", "🍋", "🔔", "🍒", "⭐", "💎", "7️⃣", "🍒", "🍋"], won: true, multiplier: 1.5 }, 1.5);
+                return devSettle("scratchcard", payload.bet, { prize_name: tr("小獎"), grid: ["🍒", "🍋", "🔔", "🍒", "⭐", "💎", "7️⃣", "🍒", "🍋"], won: true, multiplier: 1.5 }, 1.5);
             default:
-                return devSettle("slots", payload.bet, { reels: ["🍒", "🍒", "🔔"], prize_name: "一對", won: true, multiplier: 1.2 }, 1.2);
+                return devSettle("slots", payload.bet, { reels: ["🍒", "🍒", "🔔"], prize_name: tr("一對"), won: true, multiplier: 1.2 }, 1.2);
         }
     }
 
     function devLottery(payload) {
-        if (devBalance < payload.bet) return Promise.reject(new Error("測試餘額不足。"));
+        if (devBalance < payload.bet) return Promise.reject(new Error(tr("測試餘額不足。")));
         devBalance -= payload.bet;
         return Promise.resolve({
             success: true,
@@ -175,13 +183,13 @@
             result: { number: String(payload.number).padStart(2, "0") },
             payout: 0,
             balance: devBalance,
-            currency_name: "測試全域幣",
+            currency_name: tr("測試全域幣"),
             lottery: { jackpot: 3200 + payload.bet, draw_at: nextLotteryDrawAt(), my_tickets: { [String(payload.number).padStart(2, "0")]: payload.bet } },
         });
     }
 
     function devStartRound(payload) {
-        if (devBalance < payload.bet) return Promise.reject(new Error("測試餘額不足。"));
+        if (devBalance < payload.bet) return Promise.reject(new Error(tr("測試餘額不足。")));
         devBalance -= payload.bet;
         const id = `dev-${++devRoundCounter}`;
         let round;
@@ -193,12 +201,12 @@
             round = { round_id: id, game: "blackjack", bet: payload.bet, status: "active", player_hand: [["10", "♠"], ["7", "♥"]], player_total: 17, dealer_hand: [["9", "♣"]], dealer_hidden: 1, can_double: true };
         }
         devRounds.set(id, round);
-        return Promise.resolve({ success: true, game: payload.game, bet: payload.bet, payout: 0, balance: devBalance, currency_name: "測試全域幣", result: null, round });
+        return Promise.resolve({ success: true, game: payload.game, bet: payload.bet, payout: 0, balance: devBalance, currency_name: tr("測試全域幣"), result: null, round });
     }
 
     function devActRound(roundId, payload) {
         const round = devRounds.get(roundId);
-        if (!round) return Promise.reject(new Error("找不到測試回合。"));
+        if (!round) return Promise.reject(new Error(tr("找不到測試回合。")));
         if (round.game === "tower") {
             if (payload.action === "cashout") {
                 const payout = round.bet * round.multipliers[round.safe_level];
@@ -237,7 +245,7 @@
             }
         } else {
             if (payload.action === "double") {
-                if (devBalance < round.bet) return Promise.reject(new Error("測試全域幣不足。"));
+                if (devBalance < round.bet) return Promise.reject(new Error(tr("測試全域幣不足。")));
                 devBalance -= round.bet;
                 round.bet *= 2;
                 round.player_hand.push(["4", "♣"]);
@@ -266,7 +274,7 @@
             }
         }
         devRounds.set(roundId, round);
-        return Promise.resolve({ success: true, game: round.game, bet: round.bet, payout: round.payout || 0, balance: devBalance, currency_name: "測試全域幣", result: round.result, round });
+        return Promise.resolve({ success: true, game: round.game, bet: round.bet, payout: round.payout || 0, balance: devBalance, currency_name: tr("測試全域幣"), result: round.result, round });
     }
 
     const CASINO_COLORS = {
@@ -460,20 +468,21 @@
     }
 
     function outcomeLabel(outcome) {
-        return ({
-            win: "勝利",
-            lose: "落敗",
-            push: "平手",
-            cashout: "已提現",
-            cap_cashout: "達上限，自動提現",
-            player_bust: "玩家爆牌",
-            dealer_bust: "莊家爆牌",
+        const label = ({
+            win: N_("勝利"),
+            lose: N_("落敗"),
+            push: N_("平手"),
+            cashout: N_("已提現"),
+            cap_cashout: N_("達上限，自動提現"),
+            player_bust: N_("玩家爆牌"),
+            dealer_bust: N_("莊家爆牌"),
             blackjack: "Blackjack",
-            dealer_blackjack: "莊家 Blackjack",
-            cactus: "踩到仙人掌",
-            safe: "安全",
-            top: "登頂",
-        })[outcome] || String(outcome || "");
+            dealer_blackjack: N_("莊家 Blackjack"),
+            cactus: N_("踩到仙人掌"),
+            safe: N_("安全"),
+            top: N_("登頂"),
+        })[outcome];
+        return label ? tr(label) : String(outcome || "");
     }
 
     function drawSlotSymbol(context, symbol, x, y, size, alpha = 1) {
@@ -663,8 +672,8 @@
         }
 
         render() {
-            const context = this.beginTable(GAME_NAMES[this.scene._game]);
-            canvasText(context, "準備下注", 20, this.rect.height / 2, this.rect.width - 40, 28, CASINO_COLORS.ivory);
+            const context = this.beginTable(tr(GAME_NAMES[this.scene._game]));
+            canvasText(context, tr("準備下注"), 20, this.rect.height / 2, this.rect.width - 40, 28, CASINO_COLORS.ivory);
             this.finish();
         }
 
@@ -683,7 +692,7 @@
 
     class RouletteRenderer extends CasinoRenderer {
         render() {
-            const context = this.beginTable("輪盤賭桌");
+            const context = this.beginTable(tr("輪盤賭桌"));
             const w = this.rect.width;
             const h = this.rect.height;
             const compact = w < 620;
@@ -752,13 +761,13 @@
             const boardH = compact ? Math.min(h * 0.24, 96) : h * 0.62;
             fillRound(context, boardX, boardY, boardW, boardH, 6, "rgba(8,45,31,0.82)", CASINO_COLORS.brass, 2);
             const labels = [
-                ["紅", CASINO_COLORS.red, { bet_type: "red" }],
-                ["黑", CASINO_COLORS.black, { bet_type: "black" }],
-                ["單", CASINO_COLORS.woodLight, { bet_type: "odd" }],
-                ["雙", CASINO_COLORS.woodLight, { bet_type: "even" }],
+                [tr("紅"), CASINO_COLORS.red, { bet_type: "red" }],
+                [tr("黑"), CASINO_COLORS.black, { bet_type: "black" }],
+                [tr("單"), CASINO_COLORS.woodLight, { bet_type: "odd" }],
+                [tr("雙"), CASINO_COLORS.woodLight, { bet_type: "even" }],
                 ["1–18", CASINO_COLORS.blue, { bet_type: "low" }],
                 ["19–36", CASINO_COLORS.blue, { bet_type: "high" }],
-                ["單號", CASINO_COLORS.woodLight, { mode: "number" }],
+                [tr("單號"), CASINO_COLORS.woodLight, { mode: "number" }],
                 ["0", CASINO_COLORS.feltDark, { bet_type: "number", number: 0 }],
             ];
             const cols = 4;
@@ -773,7 +782,7 @@
             });
             if (Number.isFinite(target)) {
                 const color = response?.result?.color || "";
-                canvasText(context, `開出 ${target}  ${color === "red" ? "紅" : color === "black" ? "黑" : "綠"}`, 20, h - 25, w - 40, 22, response?.result?.won ? CASINO_COLORS.win : CASINO_COLORS.lose);
+                canvasText(context, tr("開出 {number}  {color}", { number: target, color: color === "red" ? tr("紅") : color === "black" ? tr("黑") : tr("綠") }), 20, h - 25, w - 40, 22, response?.result?.won ? CASINO_COLORS.win : CASINO_COLORS.lose);
             }
             this.finish();
         }
@@ -795,7 +804,7 @@
 
     class DiceRenderer extends CasinoRenderer {
         render() {
-            const context = this.beginTable("骰盅");
+            const context = this.beginTable(tr("骰盅"));
             const w = this.rect.width;
             const h = this.rect.height;
             const response = this.response();
@@ -838,7 +847,7 @@
                 drawDie(context, choiceX, choiceY, choiceSize, value, 0, response ? 0.52 : 1);
                 this._choiceZones.push({ x: choiceX, y: choiceY, width: choiceSize, height: choiceSize, value });
             }
-            canvasText(context, response ? `你猜 ${response.result?.guess}　開出 ${target}` : `直接點選要猜的點數`, 20, h - 18, w - 40, 19, response?.result?.won ? CASINO_COLORS.win : CASINO_COLORS.ivory);
+            canvasText(context, response ? tr("你猜 {guess}　開出 {number}", { guess: response.result?.guess, number: target }) : tr("直接點選要猜的點數"), 20, h - 18, w - 40, 19, response?.result?.won ? CASINO_COLORS.win : CASINO_COLORS.ivory);
             this.finish();
         }
 
@@ -858,7 +867,7 @@
 
     class CoinRenderer extends CasinoRenderer {
         render() {
-            const context = this.beginTable("正面或反面");
+            const context = this.beginTable(tr("正面或反面"));
             const w = this.rect.width;
             const h = this.rect.height;
             const response = this.response();
@@ -877,7 +886,7 @@
             context.beginPath(); context.arc(0, 0, coinR, 0, Math.PI * 2); context.fillStyle = CASINO_COLORS.brass; context.fill();
             context.lineWidth = 8; context.strokeStyle = CASINO_COLORS.brassLight; context.stroke();
             context.beginPath(); context.arc(0, 0, coinR * 0.75, 0, Math.PI * 2); context.lineWidth = 3; context.strokeStyle = CASINO_COLORS.wood; context.stroke();
-            const visibleSide = Math.cos(flips) >= 0 ? "正" : "反";
+            const visibleSide = Math.cos(flips) >= 0 ? tr("正") : tr("反");
             canvasText(context, visibleSide, -coinR, 0, coinR * 2, coinR * 0.72, CASINO_COLORS.wood);
             context.restore();
             context.save();
@@ -887,7 +896,7 @@
             if (!response || ["bet", "coinChoice"].includes(this.scene._mode)) {
                 const optionRadius = Math.min(34, w * 0.07, h * 0.1);
                 const optionY = h - optionRadius - 22;
-                [[w * 0.3, "正面", "heads"], [w * 0.7, "反面", "tails"]].forEach(([optionX, label, side]) => {
+                [[w * 0.3, tr("正面"), "heads"], [w * 0.7, tr("反面"), "tails"]].forEach(([optionX, label, side]) => {
                     context.beginPath();
                     context.arc(optionX, optionY, optionRadius, 0, Math.PI * 2);
                     context.fillStyle = side === "heads" ? CASINO_COLORS.brass : CASINO_COLORS.woodLight;
@@ -899,7 +908,7 @@
                     this._choiceZones.push({ x: optionX - optionRadius, y: optionY - optionRadius, width: optionRadius * 2, height: optionRadius * 2, side });
                 });
             }
-            if (response) canvasText(context, `結果：${result === "heads" ? "正面" : "反面"}`, 20, h - 28, w - 40, 22, response.result?.won ? CASINO_COLORS.win : CASINO_COLORS.lose);
+            if (response) canvasText(context, tr("結果：{result}", { result: result === "heads" ? tr("正面") : tr("反面") }), 20, h - 28, w - 40, 22, response.result?.won ? CASINO_COLORS.win : CASINO_COLORS.lose);
             this.finish();
         }
 
@@ -932,7 +941,7 @@
         }
 
         render() {
-            const context = this.beginTable("刮開九格");
+            const context = this.beginTable(tr("刮開九格"));
             const w = this.rect.width;
             const h = this.rect.height;
             const response = this._scratchResponse || this.scene._lastResponse;
@@ -953,12 +962,12 @@
                         context.beginPath(); context.moveTo(x + 6, y + line); context.lineTo(x + cell - 6, y + line + cell); context.stroke();
                     }
                     context.restore();
-                    canvasText(context, "刮", x + 5, y + cell / 2, cell - 10, Math.min(24, cell * 0.25), "#525b5d");
+                    canvasText(context, tr("刮"), x + 5, y + cell / 2, cell - 10, Math.min(24, cell * 0.25), "#525b5d");
                 }
             }
-            if (!response) canvasText(context, "購買後用滑鼠或手指刮開", 20, h - 25, w - 40, 19, CASINO_COLORS.muted);
-            else if (this._revealed.size >= 9) canvasText(context, `${response.result?.prize_name || "未中獎"}　派彩 ${money(response.payout)}`, 20, h - 25, w - 40, 20, Number(response.payout) > 0 ? CASINO_COLORS.win : CASINO_COLORS.lose);
-            else canvasText(context, `已刮開 ${this._revealed.size}/9`, 20, h - 25, w - 40, 19, CASINO_COLORS.brassLight);
+            if (!response) canvasText(context, tr("購買後用滑鼠或手指刮開"), 20, h - 25, w - 40, 19, CASINO_COLORS.muted);
+            else if (this._revealed.size >= 9) canvasText(context, tr("{prize}　派彩 {amount}", { prize: response.result?.prize_name || tr("未中獎"), amount: money(response.payout) }), 20, h - 25, w - 40, 20, Number(response.payout) > 0 ? CASINO_COLORS.win : CASINO_COLORS.lose);
+            else canvasText(context, tr("已刮開 {count}/9", { count: this._revealed.size }), 20, h - 25, w - 40, 19, CASINO_COLORS.brassLight);
             this.finish();
         }
 
@@ -1039,18 +1048,18 @@
                 canvasText(context, label, arrowX - arrowRadius, arrowY, arrowRadius * 2, arrowRadius * 1.3, CASINO_COLORS.ivory);
                 this._ticketZones.push({ x: arrowX - arrowRadius, y: arrowY - arrowRadius, width: arrowRadius * 2, height: arrowRadius * 2, delta });
             });
-            canvasText(context, "選號", x + ticketW * 0.68, y + 38, ticketW * 0.28, 16, CASINO_COLORS.wood);
-            canvasText(context, `下注 ${money(this.scene._bet)}`, x + ticketW * 0.68, y + ticketH * 0.54, ticketW * 0.28, compact ? 15 : 18, CASINO_COLORS.ink);
+            canvasText(context, tr("選號"), x + ticketW * 0.68, y + 38, ticketW * 0.28, 16, CASINO_COLORS.wood);
+            canvasText(context, tr("下注 {amount}", { amount: money(this.scene._bet) }), x + ticketW * 0.68, y + ticketH * 0.54, ticketW * 0.28, compact ? 15 : 18, CASINO_COLORS.ink);
             const canBuy = this.scene._mode === "bet";
             fillRound(context, x + ticketW * 0.7, y + ticketH * 0.68, ticketW * 0.24, 40, 5, canBuy ? CASINO_COLORS.red : CASINO_COLORS.woodLight, CASINO_COLORS.brass, 2);
-            canvasText(context, canBuy ? "購買" : "已購買", x + ticketW * 0.7, y + ticketH * 0.68 + 20, ticketW * 0.24, 17, CASINO_COLORS.ivory);
+            canvasText(context, canBuy ? tr("購買") : tr("已購買"), x + ticketW * 0.7, y + ticketH * 0.68 + 20, ticketW * 0.24, 17, CASINO_COLORS.ivory);
             if (canBuy) this._ticketZones.push({ x: x + ticketW * 0.7, y: y + ticketH * 0.68, width: ticketW * 0.24, height: 40, buy: true });
             context.restore();
             fillRound(context, w * 0.16, h * 0.06, w * 0.68, 54, 6, CASINO_COLORS.black, CASINO_COLORS.brass, 2);
-            canvasText(context, `獎池  ${money(lottery.jackpot)} ${this.scene._currency || "全域幣"}`, w * 0.17, h * 0.06 + 27, w * 0.66, compact ? 18 : 23, CASINO_COLORS.brassLight);
+            canvasText(context, tr("獎池  {amount} {currency}", { amount: money(lottery.jackpot), currency: this.scene._currency || tr("全域幣") }), w * 0.17, h * 0.06 + 27, w * 0.66, compact ? 18 : 23, CASINO_COLORS.brassLight);
             const mine = Object.entries(lottery.my_tickets || {}).slice(0, 4).map(([number, stake]) => `${number}:${money(stake)}`).join("　");
-            canvasText(context, mine ? `持有 ${mine}` : "尚未持有本期彩票", 20, h - 46, w - 40, 17, CASINO_COLORS.muted);
-            if (lottery.draw_at) canvasText(context, `開獎 ${new Date(lottery.draw_at).toLocaleString()}`, 20, h - 22, w - 40, 15, CASINO_COLORS.muted);
+            canvasText(context, mine ? tr("持有 {tickets}", { tickets: mine }) : tr("尚未持有本期彩票"), 20, h - 46, w - 40, 17, CASINO_COLORS.muted);
+            if (lottery.draw_at) canvasText(context, tr("開獎 {time}", { time: new Date(lottery.draw_at).toLocaleString(gameLocale()) }), 20, h - 22, w - 40, 15, CASINO_COLORS.muted);
             this.finish();
         }
 
@@ -1071,7 +1080,7 @@
 
     class TowerRenderer extends CasinoRenderer {
         render() {
-            const context = this.beginTable("五層幸運塔");
+            const context = this.beginTable(tr("五層幸運塔"));
             const w = this.rect.width;
             const h = this.rect.height;
             const round = this.scene._round;
@@ -1111,13 +1120,13 @@
                     fillRound(context, dx, dy, panelWidth, dh, 4, fill, CASINO_COLORS.brass, 1);
                     if (panelWidth > 30) {
                         context.beginPath(); context.arc(dx + panelWidth - 10, dy + dh / 2, 3, 0, Math.PI * 2); context.fillStyle = CASINO_COLORS.brassLight; context.fill();
-                        canvasText(context, ["左", "中", "右"][tile], dx, dy + dh / 2, panelWidth, 16, CASINO_COLORS.ivory);
+                        canvasText(context, [tr("左"), tr("中"), tr("右")][tile], dx, dy + dh / 2, panelWidth, 16, CASINO_COLORS.ivory);
                     }
                     if (active) this._doorZones.push({ x: dx, y: dy, width: doorW, height: dh, tile });
                 }
             }
             const multiplier = round?.multipliers?.[safe] || 1;
-            canvasText(context, round ? `安全樓層 ${safe}/5　可提現 x${Number(multiplier).toFixed(1)}` : "下注後選擇每層的一扇門", 20, h - 20, w - 40, 19, CASINO_COLORS.brassLight);
+            canvasText(context, round ? tr("安全樓層 {safe}/5　可提現 x{multiplier}", { safe, multiplier: Number(multiplier).toFixed(1) }) : tr("下注後選擇每層的一扇門"), 20, h - 20, w - 40, 19, CASINO_COLORS.brassLight);
             this.finish();
         }
 
@@ -1138,7 +1147,7 @@
 
     class SlotsRenderer extends CasinoRenderer {
         render() {
-            const context = this.beginTable("幸運拉霸");
+            const context = this.beginTable(tr("幸運拉霸"));
             const w = this.rect.width;
             const h = this.rect.height;
             const response = this.response();
@@ -1185,8 +1194,8 @@
             context.beginPath(); context.arc(knobX, knobY, 13, 0, Math.PI * 2); context.fillStyle = CASINO_COLORS.red; context.fill(); context.strokeStyle = CASINO_COLORS.brassLight; context.lineWidth = 3; context.stroke();
             this._leverZone = { x: leverX - 18, y: y, width: 86, height: cabinetH * 0.52 };
             const won = response?.result?.won;
-            if (response) canvasText(context, `${response.result?.prize_name || "未中獎"}　派彩 ${money(response.payout)}`, 20, h - 24, w - 40, 21, won ? CASINO_COLORS.win : CASINO_COLORS.lose);
-            else canvasText(context, "拉下把手，等待轉輪停止", 20, h - 24, w - 40, 19, CASINO_COLORS.muted);
+            if (response) canvasText(context, tr("{prize}　派彩 {amount}", { prize: response.result?.prize_name || tr("未中獎"), amount: money(response.payout) }), 20, h - 24, w - 40, 21, won ? CASINO_COLORS.win : CASINO_COLORS.lose);
+            else canvasText(context, tr("拉下把手，等待轉輪停止"), 20, h - 24, w - 40, 19, CASINO_COLORS.muted);
             this.finish();
         }
 
@@ -1208,7 +1217,7 @@
 
     class HighLowRenderer extends CasinoRenderer {
         render() {
-            const context = this.beginTable("比大小牌桌");
+            const context = this.beginTable(tr("比大小牌桌"));
             const w = this.rect.width;
             const h = this.rect.height;
             const round = this.scene._round;
@@ -1236,8 +1245,8 @@
             } else {
                 drawCard(context, rightX, cardY, cardW, cardH, null, true, 0.04);
             }
-            canvasText(context, "目前牌", leftX - 10, cardY + cardH + 24, cardW + 20, 17, CASINO_COLORS.muted);
-            canvasText(context, "下一張", rightX - 10, cardY + cardH + 24, cardW + 20, 17, CASINO_COLORS.muted);
+            canvasText(context, tr("目前牌"), leftX - 10, cardY + cardH + 24, cardW + 20, 17, CASINO_COLORS.muted);
+            canvasText(context, tr("下一張"), rightX - 10, cardY + cardH + 24, cardW + 20, 17, CASINO_COLORS.muted);
             if (round?.status === "active") {
                 const guessRadius = Math.min(38, w * 0.065, h * 0.11);
                 const guessY = cardY + cardH * 0.48;
@@ -1257,8 +1266,8 @@
             const streak = Number(round?.streak || 0);
             const pot = Number(round?.pot || this.scene._bet);
             fillRound(context, w * 0.27, h * 0.76, w * 0.46, 54, 6, CASINO_COLORS.black, CASINO_COLORS.brass, 2);
-            canvasText(context, `連勝 ${streak}　彩池 ${money(pot)} ${this.scene._currency || "全域幣"}`, w * 0.28, h * 0.76 + 27, w * 0.44, 19, CASINO_COLORS.brassLight);
-            if (response?.result?.outcome) canvasText(context, `結果：${outcomeLabel(response.result.outcome)}`, 20, h - 20, w - 40, 19, response.result.outcome === "lose" ? CASINO_COLORS.lose : CASINO_COLORS.win);
+            canvasText(context, tr("連勝 {streak}　彩池 {amount} {currency}", { streak, amount: money(pot), currency: this.scene._currency || tr("全域幣") }), w * 0.28, h * 0.76 + 27, w * 0.44, 19, CASINO_COLORS.brassLight);
+            if (response?.result?.outcome) canvasText(context, tr("結果：{result}", { result: outcomeLabel(response.result.outcome) }), 20, h - 20, w - 40, 19, response.result.outcome === "lose" ? CASINO_COLORS.lose : CASINO_COLORS.win);
             this.finish();
         }
 
@@ -1303,18 +1312,18 @@
             context.lineWidth = 3;
             context.beginPath(); context.arc(w / 2, h * 0.55, w * 0.38, Math.PI * 1.08, Math.PI * 1.92); context.stroke();
             context.restore();
-            canvasText(context, "莊家", 20, 60, w - 40, 18, CASINO_COLORS.muted);
+            canvasText(context, tr("莊家"), 20, 60, w - 40, 18, CASINO_COLORS.muted);
             this.drawHand(context, round?.dealer_hand || [], Number(round?.dealer_hidden || 0), w / 2, 76, cardW, cardH, progress);
             const playerY = h - cardH - 72;
             this.drawHand(context, round?.player_hand || [], 0, w / 2, playerY, cardW, cardH, progress);
-            canvasText(context, `玩家 ${round?.player_total ?? 0} 點`, 20, h - 42, w - 40, 20, CASINO_COLORS.ivory);
-            if (round?.dealer_total != null) canvasText(context, `莊家 ${round.dealer_total} 點`, 20, 48, w - 40, 17, CASINO_COLORS.ivory);
+            canvasText(context, tr("玩家 {total} 點", { total: round?.player_total ?? 0 }), 20, h - 42, w - 40, 20, CASINO_COLORS.ivory);
+            if (round?.dealer_total != null) canvasText(context, tr("莊家 {total} 點", { total: round.dealer_total }), 20, 48, w - 40, 17, CASINO_COLORS.ivory);
             const bet = Number(round?.bet || this.scene._bet);
             drawChip(context, w * 0.14, h * 0.7, Math.min(34, w * 0.05), CASINO_COLORS.red, money(bet));
             const result = this.response()?.result;
             if (result?.outcome) {
                 const outcomeColor = result.outcome === "push" ? CASINO_COLORS.brassLight : Number(this.response()?.payout) > 0 ? CASINO_COLORS.win : CASINO_COLORS.lose;
-                canvasText(context, `結果：${outcomeLabel(result.outcome)}　派彩 ${money(this.response()?.payout)}`, w * 0.52, h - 42, w * 0.42, 18, outcomeColor, "right");
+                canvasText(context, tr("結果：{result}　派彩 {amount}", { result: outcomeLabel(result.outcome), amount: money(this.response()?.payout) }), w * 0.52, h - 42, w * 0.42, 18, outcomeColor, "right");
             }
             this.finish();
         }
@@ -1382,7 +1391,7 @@
             this._bet = BET_MIN;
             this._number = 0;
             this._balance = 0;
-            this._currency = "全域幣";
+            this._currency = tr("全域幣");
             this._lottery = null;
             this._round = null;
             this._lastResponse = null;
@@ -1426,7 +1435,7 @@
             if (this._busy) return;
             const operation = {
                 run: () => CasinoApi.state(),
-                message: "正在整理賭桌…",
+                message: tr("正在整理賭桌…"),
                 success: async state => {
                     this.applyBalance(state);
                     this._lottery = state.lottery || {};
@@ -1442,7 +1451,7 @@
         async executeOperation(operation, animate = true) {
             if (this._busy) return;
             this._busy = true;
-            this._busyMessage = operation.message || "荷官處理中…";
+            this._busyMessage = operation.message || tr("荷官處理中…");
             this._error = "";
             this._retryOperation = operation;
             this.refreshLayout();
@@ -1461,7 +1470,7 @@
                     this._retryOperation = null;
                     this._renderer.render();
                 } else {
-                    this._error = error?.message || "賭場服務暫時無法使用。";
+                    this._error = error?.message || tr("賭場服務暫時無法使用。");
                     playCasinoSe("Buzzer1", 70);
                 }
             } finally {
@@ -1492,32 +1501,32 @@
                 ...chips,
                 this.command("−50", () => this.adjustBet(-50), { fill: CASINO_COLORS.black }),
                 this.command("+50", () => this.adjustBet(50), { fill: CASINO_COLORS.black }),
-                this.command(this._game === "slots" ? "拉桿" : this._game === "scratchcard" ? "購買" : "開始", () => this.selectGameAction(), { selected: true, focus: true }),
+                this.command(this._game === "slots" ? tr("拉桿") : this._game === "scratchcard" ? tr("購買") : tr("開始"), () => this.selectGameAction(), { selected: true, focus: true }),
             ];
         }
 
         lotteryCommands() {
             return [
-                this.command("號碼 −10", () => this.adjustNumber(-10, 99)),
-                this.command("號碼 −1", () => this.adjustNumber(-1, 99)),
-                this.command("號碼 +1", () => this.adjustNumber(1, 99)),
-                this.command("號碼 +10", () => this.adjustNumber(10, 99)),
-                this.command("下注 −50", () => this.adjustBet(-50)),
-                this.command("下注 +50", () => this.adjustBet(50)),
-                this.command("購買彩票", () => this.buyLottery(), { selected: true, focus: true }),
+                this.command(tr("號碼 {number}", { number: "−10" }), () => this.adjustNumber(-10, 99)),
+                this.command(tr("號碼 {number}", { number: "−1" }), () => this.adjustNumber(-1, 99)),
+                this.command(tr("號碼 {number}", { number: "+1" }), () => this.adjustNumber(1, 99)),
+                this.command(tr("號碼 {number}", { number: "+10" }), () => this.adjustNumber(10, 99)),
+                this.command(tr("下注 {amount}", { amount: "−50" }), () => this.adjustBet(-50)),
+                this.command(tr("下注 {amount}", { amount: "+50" }), () => this.adjustBet(50)),
+                this.command(tr("購買彩票"), () => this.buyLottery(), { selected: true, focus: true }),
             ];
         }
 
         rouletteChoiceCommands() {
             return [
-                this.command("紅", () => this.playInstant({ bet_type: "red" }), { swatch: CASINO_COLORS.red, fill: CASINO_COLORS.red }),
-                this.command("黑", () => this.playInstant({ bet_type: "black" }), { swatch: CASINO_COLORS.black, fill: CASINO_COLORS.black }),
-                this.command("單數", () => this.playInstant({ bet_type: "odd" })),
-                this.command("雙數", () => this.playInstant({ bet_type: "even" })),
+                this.command(tr("紅"), () => this.playInstant({ bet_type: "red" }), { swatch: CASINO_COLORS.red, fill: CASINO_COLORS.red }),
+                this.command(tr("黑"), () => this.playInstant({ bet_type: "black" }), { swatch: CASINO_COLORS.black, fill: CASINO_COLORS.black }),
+                this.command(tr("單數"), () => this.playInstant({ bet_type: "odd" })),
+                this.command(tr("雙數"), () => this.playInstant({ bet_type: "even" })),
                 this.command("1–18", () => this.playInstant({ bet_type: "low" }), { fill: CASINO_COLORS.blue }),
                 this.command("19–36", () => this.playInstant({ bet_type: "high" }), { fill: CASINO_COLORS.blue }),
-                this.command("單號", () => this.openRouletteNumber()),
-                this.command("返回", () => { this._mode = "bet"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
+                this.command(tr("單號"), () => this.openRouletteNumber()),
+                this.command(tr("返回"), () => { this._mode = "bet"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
             ];
         }
 
@@ -1525,11 +1534,11 @@
             return [
                 this.command("−10", () => this.adjustNumber(-10, max)),
                 this.command("−1", () => this.adjustNumber(-1, max)),
-                this.command(`號碼 ${String(this._number).padStart(2, "0")}`, () => {}, { selected: true, enabled: false }),
+                this.command(tr("號碼 {number}", { number: String(this._number).padStart(2, "0") }), () => {}, { selected: true, enabled: false }),
                 this.command("+1", () => this.adjustNumber(1, max)),
                 this.command("+10", () => this.adjustNumber(10, max)),
-                this.command("確認下注", submit, { selected: true, focus: true }),
-                this.command("返回", () => { this._mode = "rouletteChoice"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
+                this.command(tr("確認下注"), submit, { selected: true, focus: true }),
+                this.command(tr("返回"), () => { this._mode = "rouletteChoice"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
             ];
         }
 
@@ -1538,45 +1547,45 @@
             if (this._game === "tower") {
                 const safe = Number(this._round.safe_level || 0);
                 return [
-                    this.command("左門", () => this.actRound({ action: "pick", tile: 0 })),
-                    this.command("中門", () => this.actRound({ action: "pick", tile: 1 })),
-                    this.command("右門", () => this.actRound({ action: "pick", tile: 2 })),
-                    this.command("提現", () => this.actRound({ action: "cashout" }), { selected: safe > 0, enabled: safe > 0, focus: safe > 0 }),
-                    this.command("離開牌桌", () => this.popScene(), { fill: CASINO_COLORS.black }),
+                    this.command(tr("左門"), () => this.actRound({ action: "pick", tile: 0 })),
+                    this.command(tr("中門"), () => this.actRound({ action: "pick", tile: 1 })),
+                    this.command(tr("右門"), () => this.actRound({ action: "pick", tile: 2 })),
+                    this.command(tr("提現"), () => this.actRound({ action: "cashout" }), { selected: safe > 0, enabled: safe > 0, focus: safe > 0 }),
+                    this.command(tr("離開牌桌"), () => this.popScene(), { fill: CASINO_COLORS.black }),
                 ];
             }
             if (this._game === "highlow") {
                 return [
-                    this.command("猜大", () => this.actRound({ action: "guess", guess: "high" }), { enabled: Number(this._round.probabilities?.high || 0) > 0, fill: CASINO_COLORS.red, focus: true }),
-                    this.command("猜小", () => this.actRound({ action: "guess", guess: "low" }), { enabled: Number(this._round.probabilities?.low || 0) > 0, fill: CASINO_COLORS.blue }),
-                    this.command("提現", () => this.actRound({ action: "cashout" }), { selected: Number(this._round.streak || 0) > 0, enabled: Number(this._round.streak || 0) > 0 }),
-                    this.command("離開牌桌", () => this.popScene(), { fill: CASINO_COLORS.black }),
+                    this.command(tr("猜大"), () => this.actRound({ action: "guess", guess: "high" }), { enabled: Number(this._round.probabilities?.high || 0) > 0, fill: CASINO_COLORS.red, focus: true }),
+                    this.command(tr("猜小"), () => this.actRound({ action: "guess", guess: "low" }), { enabled: Number(this._round.probabilities?.low || 0) > 0, fill: CASINO_COLORS.blue }),
+                    this.command(tr("提現"), () => this.actRound({ action: "cashout" }), { selected: Number(this._round.streak || 0) > 0, enabled: Number(this._round.streak || 0) > 0 }),
+                    this.command(tr("離開牌桌"), () => this.popScene(), { fill: CASINO_COLORS.black }),
                 ];
             }
             return [
-                this.command("要牌", () => this.actRound({ action: "hit" }), { fill: CASINO_COLORS.blue, focus: true }),
-                this.command("停牌", () => this.actRound({ action: "stand" }), { selected: true }),
-                this.command("加倍", () => this.actRound({ action: "double" }), { enabled: Boolean(this._round.can_double), fill: CASINO_COLORS.red }),
-                this.command("離開牌桌", () => this.popScene(), { fill: CASINO_COLORS.black }),
+                this.command(tr("要牌"), () => this.actRound({ action: "hit" }), { fill: CASINO_COLORS.blue, focus: true }),
+                this.command(tr("停牌"), () => this.actRound({ action: "stand" }), { selected: true }),
+                this.command(tr("加倍"), () => this.actRound({ action: "double" }), { enabled: Boolean(this._round.can_double), fill: CASINO_COLORS.red }),
+                this.command(tr("離開牌桌"), () => this.popScene(), { fill: CASINO_COLORS.black }),
             ];
         }
 
         resultCommands() {
             const list = [];
             if (this._game === "scratchcard" && this._renderer._scratchResponse && this._renderer._revealed.size < 9) {
-                list.push(this.command("全部刮開", () => this._renderer.revealAll(), { fill: CASINO_COLORS.blue }));
+                list.push(this.command(tr("全部刮開"), () => this._renderer.revealAll(), { fill: CASINO_COLORS.blue }));
             }
-            list.push(this.command("再玩一次", () => this.resetForAnother(), { selected: true, focus: true }));
-            list.push(this.command("離開牌桌", () => this.popScene(), { fill: CASINO_COLORS.black }));
+            list.push(this.command(tr("再玩一次"), () => this.resetForAnother(), { selected: true, focus: true }));
+            list.push(this.command(tr("離開牌桌"), () => this.popScene(), { fill: CASINO_COLORS.black }));
             return list;
         }
 
         commands() {
-            if (this._busy) return [this.command(this._busyMessage || "荷官處理中…", () => {}, { enabled: false })];
+            if (this._busy) return [this.command(this._busyMessage || tr("荷官處理中…"), () => {}, { enabled: false })];
             if (this._error) {
                 return [
-                    this.command("重試", () => this.retryLastOperation(), { selected: true }),
-                    this.command("返回地圖", () => this.popScene(), { fill: CASINO_COLORS.black }),
+                    this.command(tr("重試"), () => this.retryLastOperation(), { selected: true }),
+                    this.command(tr("返回地圖"), () => this.popScene(), { fill: CASINO_COLORS.black }),
                 ];
             }
             if (this._mode === "round") return this.roundCommands();
@@ -1584,15 +1593,15 @@
             if (this._mode === "rouletteChoice") return this.rouletteChoiceCommands();
             if (this._mode === "rouletteNumber") return this.numberCommands(36, () => this.playInstant({ bet_type: "number", number: this._number }));
             if (this._mode === "diceChoice") {
-                return [1,2,3,4,5,6].map(value => this.command(`猜 ${value}`, () => this.playInstant({ guess: value }), { selected: this._number === value })).concat([
-                    this.command("返回", () => { this._mode = "bet"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
+                return [1,2,3,4,5,6].map(value => this.command(tr("猜 {number}", { number: value }), () => this.playInstant({ guess: value }), { selected: this._number === value })).concat([
+                    this.command(tr("返回"), () => { this._mode = "bet"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
                 ]);
             }
             if (this._mode === "coinChoice") {
                 return [
-                    this.command("正面", () => this.playInstant({ side: "heads" }), { selected: true, fill: CASINO_COLORS.brass }),
-                    this.command("反面", () => this.playInstant({ side: "tails" }), { fill: CASINO_COLORS.woodLight }),
-                    this.command("返回", () => { this._mode = "bet"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
+                    this.command(tr("正面"), () => this.playInstant({ side: "heads" }), { selected: true, fill: CASINO_COLORS.brass }),
+                    this.command(tr("反面"), () => this.playInstant({ side: "tails" }), { fill: CASINO_COLORS.woodLight }),
+                    this.command(tr("返回"), () => { this._mode = "bet"; this.refreshLayout(); }, { fill: CASINO_COLORS.black }),
                 ];
             }
             if (this._game === "lottery") return this.lotteryCommands();
@@ -1639,7 +1648,7 @@
             const operationId = requestId();
             const operation = {
                 run: () => CasinoApi.play(this._game, this._bet, options, operationId),
-                message: this._game === "slots" ? "轉輪加速中…" : this._game === "scratchcard" ? "正在印製彩票…" : "荷官確認下注…",
+                message: this._game === "slots" ? tr("轉輪加速中…") : this._game === "scratchcard" ? tr("正在印製彩票…") : tr("荷官確認下注…"),
                 success: async response => {
                     this._lastResponse = response;
                     this._round = null;
@@ -1654,7 +1663,7 @@
             const operationId = requestId();
             const operation = {
                 run: () => CasinoApi.buyLottery(this._bet, this._number, operationId),
-                message: "正在印製彩票…",
+                message: tr("正在印製彩票…"),
                 success: async response => {
                     this._lottery = response.lottery || this._lottery;
                     this._lastResponse = response;
@@ -1669,7 +1678,7 @@
             const operationId = requestId();
             const operation = {
                 run: () => CasinoApi.startRound(this._game, this._bet, operationId),
-                message: this._game === "blackjack" ? "正在洗牌與發牌…" : "正在準備牌局…",
+                message: this._game === "blackjack" ? tr("正在洗牌與發牌…") : tr("正在準備牌局…"),
                 success: async response => {
                     this._lastResponse = response;
                     this._round = response.round;
@@ -1687,7 +1696,7 @@
             const { action, ...rest } = options;
             const operation = {
                 run: () => CasinoApi.actRound(roundId, action, rest, operationId),
-                message: action === "cashout" ? "正在兌現籌碼…" : action === "pick" ? "正在開門…" : action === "guess" ? "正在翻牌…" : "荷官處理中…",
+                message: action === "cashout" ? tr("正在兌現籌碼…") : action === "pick" ? tr("正在開門…") : action === "guess" ? tr("正在翻牌…") : tr("荷官處理中…"),
                 success: async response => {
                     this._lastResponse = response;
                     this._round = response.round;
@@ -1793,8 +1802,8 @@
             const chipX = compact ? width * 0.55 : width * 0.58;
             const chipRadius = compact ? 18 : 22;
             const balanceX = compact ? width * 0.61 : width * 0.62;
-            canvasText(context, GAME_NAMES[this._game], 72, 31, titleWidth, compact ? 20 : 24, CASINO_COLORS.brassLight, "left");
-            if (!compact) canvasText(context, "下注", chipX - 76, 31, 48, 15, CASINO_COLORS.muted, "right", "normal");
+            canvasText(context, tr(GAME_NAMES[this._game]), 72, 31, titleWidth, compact ? 20 : 24, CASINO_COLORS.brassLight, "left");
+            if (!compact) canvasText(context, tr("下注"), chipX - 76, 31, 48, 15, CASINO_COLORS.muted, "right", "normal");
             drawChip(context, chipX, 32, chipRadius, CASINO_COLORS.red, money(this._bet));
             canvasText(context, `${money(this._balance)} ${this._currency}`, balanceX, 31, Math.max(72, width - balanceX - 12), compact ? 16 : 20, CASINO_COLORS.ivory, "right");
             updateBitmap(bitmap);
