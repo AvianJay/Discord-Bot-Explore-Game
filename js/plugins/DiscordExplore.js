@@ -1768,7 +1768,7 @@
             .catch(e => console.error("Failed to fetch guild info", e));
 
         // Space: fetch tiles list and apply on map loaded
-        fetch(`/api/explore/space/${currentGuildId}`, {
+        fetch(`/api/explore/space/${requestedGuildId}`, {
             headers: { "Authorization": `Bearer ${exploreAuthToken}` }
         })
             .then(res => res.json())
@@ -1777,11 +1777,10 @@
                     console.error(data.error);
                     return;
                 }
+                if (isWorldMap || String(currentGuildId) !== requestedGuildId) return;
                 pendingSpaceTiles = data.tiles || [];
-                // If map already exists, apply immediately; otherwise wait for onMapLoaded.
-                if ($gameMap && typeof $gameMap.setNormalTile === 'function') {
-                    applySpaceTiles();
-                }
+                // 地圖已經載入就立刻套用，否則等 onMapLoaded
+                applySpaceTiles();
             })
             .catch(e => console.error("Failed to fetch space tiles", e));
     }
@@ -1794,6 +1793,9 @@
 
     function applySpaceTiles() {
         if (!pendingSpaceTiles || !$gameMap || typeof $gameMap.setNormalTile !== 'function') return;
+        // 只套用在已經載入完成的伺服器空間。回應比地圖早到時（還在等待室或傳送途中）
+        // 如果直接套用，改到的是舊地圖，新地圖載入後自訂的圖塊就全部不見了。
+        if ($gameMap.mapId() !== MAP_SPACE || !$dataMap || ($gamePlayer && $gamePlayer.isTransferring())) return;
         // OcRam API expects numeric tile id.
         for (const t of pendingSpaceTiles) {
             $gameMap.setNormalTile(t.x, t.y, t.z, Number(t.tile_id));
