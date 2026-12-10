@@ -123,8 +123,11 @@
     const DEFAULT_LOAD_Y = 27;
     const LOAD_TINT_TONE = [0, 0, 0, 0];
     const LOAD_TINT_DURATION = 180;
+    // 會自動存到伺服器的開關（伺服器端另有白名單 EXPLORE_SAVE_ALLOWED_SWITCH_IDS）。
+    // 開關 3 只在序章過場期間短暫開啟，存下來會讓旅館的醒來劇情在錯的位置重播，所以不列入。
+    const STORY_INTRO_DONE_SWITCH = 4; // 看過序章、到過村莊
     const SAVABLE_SWITCH_IDS = [
-        3, 4
+        STORY_INTRO_DONE_SWITCH
     ];
     const SAVABLE_VARIABLE_IDS = [
         // Add variable IDs here, for example: 1, 2, 3
@@ -427,6 +430,7 @@
             exploreAuthToken = tokenData.auth_token;
             console.log("Explore auth_token ready");
 
+            loadStoryFlags();
             ensureMusicStatePolling();
             fetchMusicState();
 
@@ -1593,6 +1597,98 @@
         }
     }
 
+    // --- 劇情進度自動存取 ---
+    // 白名單內的開關與變數：登入後自動載入，變動後自動存回伺服器。
+    // 只同步旗標、不移動玩家；「保存存檔／載入存檔」指令（含位置）維持原本的行為。
+    const STORY_SAVE_DEBOUNCE_MS = 1500;
+    let storyFlagsReady = false;    // 伺服器狀態載入成功前不回存，避免用預設值蓋掉既有進度
+    let storyFlagsApplying = false; // 套用伺服器狀態時不觸發回存
+    let storySaveTimer = null;
+    let storyPosition = {};         // 存檔裡的位置欄位，自動存旗標時原樣帶回
+
+    function rememberStoryPosition(saveData) {
+        const source = saveData || {};
+        storyPosition = {
+            map_id: source.map_id != null ? source.map_id : null,
+            x: source.x != null ? source.x : null,
+            y: source.y != null ? source.y : null,
+            guild_id: source.guild_id != null ? source.guild_id : null,
+            is_world_map: source.is_world_map != null ? source.is_world_map : null,
+        };
+    }
+
+    async function loadStoryFlags() {
+        if (isDevMode || !exploreAuthToken) return;
+        try {
+            const [saveData, quests] = await Promise.all([
+                authenticatedRequest(SAVE_DATA_API_PATH),
+                authenticatedRequest("/api/explore/quests").catch(() => null),
+            ]);
+            rememberStoryPosition(saveData);
+            storyFlagsApplying = true;
+            try {
+                if (saveData.has_save) {
+                    applySavedSwitches(saveData.switches);
+                    applySavedVariables(saveData.variables);
+                }
+            } finally {
+                storyFlagsApplying = false;
+            }
+            storyFlagsReady = true;
+
+            // 既有玩家沒有這個旗標：完成過任何村莊任務就代表看過序章
+            const completed = quests && Array.isArray(quests.completed) ? quests.completed : [];
+            if (completed.length > 0 && $gameSwitches && !$gameSwitches.value(STORY_INTRO_DONE_SWITCH)) {
+                $gameSwitches.setValue(STORY_INTRO_DONE_SWITCH, true);
+            }
+        } catch (e) {
+            console.warn("Failed to load story flags", e);
+        }
+    }
+
+    function scheduleStorySave() {
+        if (isDevMode || storyFlagsApplying || !storyFlagsReady) return;
+        if (storySaveTimer) clearTimeout(storySaveTimer);
+        storySaveTimer = setTimeout(() => {
+            storySaveTimer = null;
+            saveStoryFlags();
+        }, STORY_SAVE_DEBOUNCE_MS);
+    }
+
+    async function saveStoryFlags() {
+        if (!exploreAuthToken) return;
+        try {
+            await authenticatedRequest(SAVE_DATA_API_PATH, {
+                method: "POST",
+                body: JSON.stringify({
+                    ...storyPosition,
+                    switches: collectSavableSwitches(),
+                    variables: collectSavableVariables(),
+                }),
+            });
+        } catch (e) {
+            console.warn("Failed to save story flags", e);
+        }
+    }
+
+    const _Game_Switches_setValue_story = Game_Switches.prototype.setValue;
+    Game_Switches.prototype.setValue = function (switchId, value) {
+        const before = this.value(switchId);
+        _Game_Switches_setValue_story.call(this, switchId, value);
+        if (before !== this.value(switchId) && ALLOWED_SAVE_SWITCH_IDS.includes(Number(switchId))) {
+            scheduleStorySave();
+        }
+    };
+
+    const _Game_Variables_setValue_story = Game_Variables.prototype.setValue;
+    Game_Variables.prototype.setValue = function (variableId, value) {
+        const before = this.value(variableId);
+        _Game_Variables_setValue_story.call(this, variableId, value);
+        if (before !== this.value(variableId) && ALLOWED_SAVE_VARIABLE_IDS.includes(Number(variableId))) {
+            scheduleStorySave();
+        }
+    };
+
     function resolveLoadedSaveContext(saveData, mapId) {
         if (mapId === MAP_WORLD) {
             return { mapId, guildId: "world", isWorldMap: true };
@@ -1664,6 +1760,7 @@
                 return false;
             }
 
+            rememberStoryPosition(data);
             showHint("存檔已保存");
             return true;
         } catch (error) {
