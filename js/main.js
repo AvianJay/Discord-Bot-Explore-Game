@@ -17,6 +17,7 @@ const scriptUrls = [
     "js/plugins.js"
 ];
 const effekseerWasmUrl = "js/libs/effekseer.wasm";
+const effekseerFallbackDelay = 15000;
 
 class Main {
     constructor() {
@@ -120,7 +121,7 @@ class Main {
         } else if (this.error) {
             this.printError(this.error.name, this.error.message);
         } else {
-            this.initEffekseerRuntime();
+            this.startGame();
         }
     }
 
@@ -139,19 +140,64 @@ class Main {
         );
     }
 
+    startGame() {
+        // [Explore] The Effekseer WASM (about 1.2 MB) no longer blocks the
+        //   boot. The game starts right away and the runtime is loaded in the
+        //   background once the player has left the boot map. Until then an
+        //   animation only loses its particle effect: the engine already
+        //   tolerates Graphics.effekseer being null.
+        this.deferEffekseerRuntime();
+        this.eraseLoadingSpinner();
+        SceneManager.run(Scene_Boot);
+    }
+
+    deferEffekseerRuntime() {
+        const main = this;
+        const sceneMapStart = Scene_Map.prototype.start;
+        // The runtime is not loaded yet, so creating a context now would make
+        // Graphics.initialize() fail. onEffekseerLoad() creates it later.
+        Graphics._createEffekseerContext = function() {};
+        Scene_Map.prototype.start = function() {
+            sceneMapStart.apply(this, arguments);
+            if ($gameMap.mapId() !== $dataSystem.startMapId) {
+                main.initEffekseerRuntime();
+            }
+        };
+        // Fallback for when the player never leaves the boot map.
+        setTimeout(() => main.initEffekseerRuntime(), effekseerFallbackDelay);
+    }
+
     initEffekseerRuntime() {
+        if (this.effekseerRequested) {
+            return;
+        }
+        this.effekseerRequested = true;
         const onLoad = this.onEffekseerLoad.bind(this);
         const onError = this.onEffekseerError.bind(this);
         effekseer.initRuntime(effekseerWasmUrl, onLoad, onError);
     }
 
     onEffekseerLoad() {
-        this.eraseLoadingSpinner();
-        SceneManager.run(Scene_Boot);
+        // [Explore] The game is already running here, so a failure must only
+        //   cost the effects. The stock Graphics._createEffekseerContext()
+        //   drops Graphics._app on error, which would kill the running game.
+        try {
+            const app = Graphics.app;
+            const context = app ? effekseer.createContext() : null;
+            if (context) {
+                context.init(app.renderer.gl);
+                context.setRestorationOfStatesFlag(false);
+                // init() touched the GL state behind PIXI's back.
+                app.renderer.reset();
+                Graphics._effekseer = context;
+            }
+        } catch (e) {
+            console.warn("Effekseer is unavailable", e);
+        }
     }
 
     onEffekseerError() {
-        this.printError("Failed to load", effekseerWasmUrl);
+        console.warn("Failed to load", effekseerWasmUrl);
     }
 }
 

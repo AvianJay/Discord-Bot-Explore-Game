@@ -13,10 +13,10 @@
  *
  * 階段：
  *   scripts : 本 plugin 執行（引擎與 plugin 腳本載入完成）
- *   engine  : 第一張地圖開始（RMMZ 開機、資料庫與 Effekseer 載入完成）
+ *   engine  : 第一張地圖開始（RMMZ 開機、資料庫載入完成；Effekseer 已改為背景載入）
  *   auth    : 開關 1 開啟（Discord SDK 驗證與 Socket 連線完成）
- *   gate    : 開關 2 開啟（通過「點擊開始」）
- *   ready   : 離開等待室後，第一張地圖開始（玩家可操作）
+ *   gate    : 開關 2 開啟（舊版是通過「點擊開始」；現在由等待室事件自動開啟）
+ *   ready   : 離開等待室後，第一張地圖開始
  *
  * 沒有 plugin 參數，也沒有 plugin 指令。
  */
