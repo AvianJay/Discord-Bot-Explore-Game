@@ -99,20 +99,27 @@
     const MAP_WORLD = 1;
     const MAP_SPACE = 2; // MAP002 — 伺服器空間
     const MAP_WAIT  = 3; // 等待室 / 起始地圖
+    // 多語系：這裡的字串一律寫中文，顯示前用 tr() 換成玩家的語言（見 ExploreI18n.js）
+    const tr = (source, params) => {
+        if (window.ExploreI18n) return window.ExploreI18n.t(source, params);
+        return String(source).replace(/\{(\w+)\}/g, (match, name) => (params && name in params ? String(params[name]) : match));
+    };
+    const N_ = (source) => source; // 只做標記；實際顯示時再用 tr() 翻譯
+
     const MAP_PRESENCE_NAMES = Object.freeze({
-        1: "探索大廳",
-        2: "伺服器空間",
-        3: "等待室",
-        4: "異世界",
-        5: "序章",
-        6: "海域",
-        7: "記憶空間",
-        8: "破碎世界",
-        9: "深海",
-        10: "村莊外圍",
-        11: "村莊",
-        12: "旅館",
-        14: "賭場",
+        1: N_("探索大廳"),
+        2: N_("伺服器空間"),
+        3: N_("等待室"),
+        4: N_("異世界"),
+        5: N_("序章"),
+        6: N_("海域"),
+        7: N_("記憶空間"),
+        8: N_("破碎世界"),
+        9: N_("深海"),
+        10: N_("村莊外圍"),
+        11: N_("村莊"),
+        12: N_("旅館"),
+        14: N_("賭場"),
     });
 
     // 不加入任何房間的地圖 ID（等待室、過場動畫等）
@@ -228,11 +235,11 @@
 
     function getCurrentMapPresenceName() {
         const mapId = getCurrentMapId();
-        if (mapId == null) return "探索空間";
-        if (MAP_PRESENCE_NAMES[mapId]) return MAP_PRESENCE_NAMES[mapId];
+        if (mapId == null) return tr("探索空間");
+        if (MAP_PRESENCE_NAMES[mapId]) return tr(MAP_PRESENCE_NAMES[mapId]);
         const mapInfo = $dataMapInfos && $dataMapInfos[mapId];
         const mapName = mapInfo && String(mapInfo.name || "").trim();
-        return mapName || `地圖 ${mapId}`;
+        return mapName || tr("地圖 {id}", { id: mapId });
     }
 
     function normalizeRemoteMapId(value, fallback = null) {
@@ -303,10 +310,10 @@
     function handleMembershipRequired(server) {
         const inviteLink = server && server.invite_link ? String(server.invite_link) : "";
         if (inviteLink) {
-            showHint("需要先加入伺服器，正在開啟邀請連結");
+            showHint(tr("需要先加入伺服器，正在開啟邀請連結"));
             openInviteLink(inviteLink);
         } else {
-            showHint("需要先加入伺服器才能進入");
+            showHint(tr("需要先加入伺服器才能進入"));
             alert("You must join this server to enter!");
         }
     }
@@ -355,6 +362,7 @@
     const OAUTH_SCOPES = ["identify", "guilds", "rpc.activities.write"];
     let loginResult = null;  // Promise<{ session } | { error }>，不會 reject
     let loginHintText = "";
+    let localeReady = Promise.resolve();
 
     function loginHint(message) {
         loginHintText = message;
@@ -398,7 +406,7 @@
     async function openExploreSession(credentials) {
         try {
             const session = await postJson('/api/explore/auth/session', credentials);
-            if (!session.auth_token) throw new Error("登入回應缺少 auth_token");
+            if (!session.auth_token) throw new Error(tr("登入回應缺少 auth_token"));
             return session;
         } catch (e) {
             if (e.status !== 404 && e.status !== 405) throw e;
@@ -409,13 +417,13 @@
         if (!discordToken) {
             discordToken = (await postJson('/api/explore/authenticate', { code: credentials.code })).token;
             if (!discordToken) {
-                const error = new Error("無法取得 Discord token");
+                const error = new Error(tr("無法取得 Discord token"));
                 error.status = 401;
                 throw error;
             }
         }
         const legacy = await postJson('/api/explore/auth/discord-token', { discord_token: discordToken });
-        if (!legacy.auth_token) throw new Error("登入回應缺少 auth_token");
+        if (!legacy.auth_token) throw new Error(tr("登入回應缺少 auth_token"));
         return {
             auth_token: legacy.auth_token,
             discord_token: credentials.code ? discordToken : undefined,
@@ -434,7 +442,7 @@
     }
 
     async function runLogin() {
-        loginHint("正在連線至 Discord...");
+        loginHint(N_("正在連線至 Discord..."));
         const [resolvedClientId, module] = await Promise.all([
             resolveClientId(),
             import('../libs/embedded-app-sdk/index.mjs'),
@@ -445,15 +453,19 @@
         await discordSdk.ready();
         console.log("Discord SDK Ready");
 
-        loginHint("正在登入...");
+        loginHint(N_("正在登入..."));
         const session = await openExploreSession({ code: await authorizeWithDiscord() });
         auth = { token: session.discord_token };
         exploreAuthToken = session.auth_token;
         if (session.user && session.user.name) myName = session.user.name;
+        // 語言跟隨 Yee Bot 的設定；字串表在引擎開機期間一併載入
+        if (session.user && session.user.locale && window.ExploreI18n) {
+            localeReady = window.ExploreI18n.setLocale(session.user.locale).catch(() => null);
+        }
         console.log("Explore auth_token ready");
 
         // Discord 用戶端的驗證與我們自己的 Socket 連線互不相依，同時進行
-        loginHint("正在連線至伺服器...");
+        loginHint(N_("正在連線至伺服器..."));
         connectSocket();
         await discordSdk.commands.authenticate({ access_token: auth.token });
         setupLayoutSupport();
@@ -494,26 +506,27 @@
             myName = "Developer";
             isWorldMap = true;
             currentGuildId = 'world';
-            HintBar.show("開發模式");
+            HintBar.show(tr("開發模式"));
             if (switchId) $gameSwitches.setValue(switchId, true);
             return;
         }
 
         startLogin();
         if (!loginResult) {
-            HintBar.show("缺少 instance_id，無法啟動");
+            HintBar.show(tr("缺少 instance_id，無法啟動"));
             console.warn("No instance_id query param provided");
             return;
         }
-        HintBar.show(loginHintText || "正在初始化...");
+        HintBar.show(loginHintText || tr("正在初始化..."));
 
         const { session, error } = await loginResult;
         if (error) {
-            HintBar.show("初始化失敗: " + (error.message || error));
+            HintBar.show(tr("初始化失敗: {reason}", { reason: error.message || error }));
             return;
         }
 
         try {
+            await localeReady;
             loadStoryFlags(session);
             ensureMusicStatePolling();
             fetchMusicState();
@@ -527,15 +540,15 @@
             }
 
             // 初始化完成，設定開關讓事件繼續流程
-            HintBar.show("準備完成");
+            HintBar.show(tr("準備完成"));
             if (switchId) $gameSwitches.setValue(switchId, true);
         } catch (e) {
             console.error("Failed to finish Explore initialization", e);
-            HintBar.show("初始化失敗: " + (e.message || e));
+            HintBar.show(tr("初始化失敗: {reason}", { reason: e.message || e }));
         }
     }
 
-    async function setActivity(details, placeName, placeIcon, state = "探索空間") {
+    async function setActivity(details, placeName, placeIcon, state = tr("探索空間")) {
         // Avoid SDK validation errors if SDK isn't ready yet or if RPC rejects the payload.
         if (!discordSdk || !discordSdk.commands || typeof discordSdk.commands.setActivity !== "function") return;
 
@@ -546,13 +559,13 @@
             await discordSdk.commands.setActivity({
                 activity: {
                     type: 0,
-                    state: String(state ?? "探索空間"),
+                    state: String(state ?? tr("探索空間")),
                     url: "https://discord.com/activities/" + clientId,
                     details: String(details ?? ""),
                     assets: {
-                        large_text: "探索空間",
+                        large_text: tr("探索空間"),
                         large_image: "explore",
-                        small_text: String(placeName ?? "探索空間"),
+                        small_text: String(placeName ?? tr("探索空間")),
                         small_image: String(placeIcon ?? "lobby"),
                     },
                     timestamps: { start: upTime.getTime() }
@@ -569,19 +582,19 @@
         if (mapId == null) return;
 
         if (!isWorldMap && mapId === MAP_SPACE) {
-            const guildName = currentGuildName || "Discord 伺服器";
+            const guildName = currentGuildName || tr("Discord 伺服器");
             setActivity(
-                `在 ${guildName} 的空間`,
+                tr("在 {name} 的空間", { name: guildName }),
                 guildName,
                 currentGuildIcon || "lobby",
-                "伺服器空間"
+                tr("伺服器空間")
             );
             return;
         }
 
         const locationName = getCurrentMapPresenceName();
-        const details = mapId === MAP_WAIT ? "正在進入 Explore" : `在 ${locationName}`;
-        setActivity(details, locationName, "lobby", "全域空間");
+        const details = mapId === MAP_WAIT ? tr("正在進入 Explore") : tr("在 {name}", { name: locationName });
+        setActivity(details, locationName, "lobby", tr("全域空間"));
     }
 
     // --- 行動端與版面模式 ---
@@ -688,7 +701,7 @@
     function scheduleSocketReauth() {
         if (socketReauthTimer) return;
         if (socketAuthRetryCount >= SOCKET_REAUTH_DELAYS_MS.length) {
-            showHint("與伺服器的連線中斷，請重新開啟活動", 0);
+            showHint(tr("與伺服器的連線中斷，請重新開啟活動"), 0);
             return;
         }
         // 加上隨機偏移：bot 重啟後所有開著的活動會同時重連，錯開才不會一起塞住伺服器
@@ -811,7 +824,7 @@
             } else if (data.message === 'Forbidden' || data.message === 'Server not enabled') {
                 // 進不去的空間不要讓玩家留在一張空地圖上
                 if (isWorldMap) return;
-                showHint("無法進入這個伺服器的空間，已回到探索大廳");
+                showHint(tr("無法進入這個伺服器的空間，已回到探索大廳"));
             } else {
                 return;
             }
@@ -826,7 +839,7 @@
             const level = Number(data.level);
             if (myUserId && uid === String(myUserId)) {
                 myLevel = level;
-                showHint(`🎉 升級了!現在是 Lv.${level}`);
+                showHint(tr("🎉 升級了!現在是 Lv.{level}", { level }));
                 return;
             }
             const player = remotePlayerStates[uid];
@@ -873,7 +886,7 @@
         });
 
         socket.on('chat_error', (data) => {
-            showHint((data && data.message) || '訊息發送失敗');
+            showHint((data && data.message) || tr('訊息發送失敗'));
         });
 
         socket.on('user_emote', (data) => {
@@ -1191,17 +1204,17 @@
         shell.innerHTML = `
 <div id="explore-chat-panel" style="position:absolute;left:64px;bottom:0;width:340px;max-width:calc(100vw - 96px);background:linear-gradient(135deg, rgba(12,18,30,0.96), rgba(27,38,60,0.92));color:#fff;border-radius:18px;padding:12px;box-shadow:0 18px 38px rgba(0,0,0,0.42);backdrop-filter:blur(10px);transform:translateX(-12px);opacity:0;transition:transform 220ms ease, opacity 220ms ease;pointer-events:none;border:1px solid rgba(255,255,255,0.09)">
   <div style="font-weight:700;font-size:13px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center">
-    <span>💬 聊天室</span>
+    <span>${tr("💬 聊天室")}</span>
     <span id="ec-room" style="opacity:0.6;font-size:11px;font-weight:400"></span>
   </div>
   <div id="ec-messages" style="height:200px;overflow-y:auto;font-size:13px;line-height:1.5;display:flex;flex-direction:column;gap:4px;margin-bottom:8px;scrollbar-width:thin"></div>
   <div id="ec-emotes" style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap"></div>
   <div style="display:flex;gap:6px">
-    <input id="ec-input" type="text" maxlength="200" placeholder="說點什麼..." style="flex:1;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:7px 10px;font-size:13px;outline:none"/>
-    <button id="ec-send" style="background:rgba(92,169,255,0.35);border:none;color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer;font-size:13px">送出</button>
+    <input id="ec-input" type="text" maxlength="200" placeholder="${tr("說點什麼...")}" style="flex:1;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:7px 10px;font-size:13px;outline:none"/>
+    <button id="ec-send" style="background:rgba(92,169,255,0.35);border:none;color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer;font-size:13px">${tr("送出")}</button>
   </div>
 </div>
-<button id="explore-chat-toggle" title="聊天室" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(92,255,169,0.26));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease">
+<button id="explore-chat-toggle" title="${tr("聊天室")}" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(92,255,169,0.26));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease">
   <span style="position:relative;font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,0.35)">💬</span>
   <span id="ec-badge" style="position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;border-radius:9px;background:#ff4d5e;color:#fff;font-size:11px;font-weight:700;display:none;align-items:center;justify-content:center;padding:0 4px">0</span>
 </button>`;
@@ -1275,8 +1288,8 @@
         launcher.style.transform = chatUiVisible ? 'scale(0.98)' : 'scale(1)';
         if (room) {
             room.textContent = String(currentGuildId) === 'world'
-                ? '全域聊天室'
-                : `${currentGuildName || '伺服器'}聊天室`;
+                ? tr('全域聊天室')
+                : tr('{name}聊天室', { name: currentGuildName || tr('伺服器') });
         }
         if (badge) {
             badge.style.display = (!chatUiVisible && chatUnreadCount > 0) ? 'flex' : 'none';
@@ -1520,12 +1533,12 @@
                 $gameVariables.setValue(QUEST_REWARD_XP_VAR, 50);
             }
             await syncQuestSwitches();
-            showHint(`[Dev] 任務 ${questId} 完成`);
+            showHint(tr("[Dev] 任務 {id} 完成", { id: questId }));
             return true;
         }
 
         if (!exploreAuthToken) {
-            showHint('尚未連線,無法完成任務');
+            showHint(tr('尚未連線,無法完成任務'));
             return false;
         }
         try {
@@ -1539,7 +1552,7 @@
             });
             const data = await res.json();
             if (!res.ok) {
-                showHint(data.error || '任務完成失敗');
+                showHint(data.error || tr('任務完成失敗'));
                 return false;
             }
             if ($gameVariables) {
@@ -1548,11 +1561,11 @@
             }
             if (data.level != null) myLevel = Number(data.level);
             applyQuestStateToSwitches({ completed: data.completed_quests || [] });
-            showHint(`✅ ${data.name || questId} 完成!獲得 ${data.coins || 0} 全域幣、${data.xp_gained || 0} XP`);
+            showHint(tr("✅ {name} 完成!獲得 {coins} 全域幣、{xp} XP", { name: data.name || questId, coins: data.coins || 0, xp: data.xp_gained || 0 }));
             return true;
         } catch (e) {
             console.error('Failed to complete quest', e);
-            showHint('任務完成失敗(連線錯誤)');
+            showHint(tr('任務完成失敗(連線錯誤)'));
             return false;
         }
     }
@@ -1808,13 +1821,13 @@
     async function saveExploreSaveData() {
         try {
             if (!exploreAuthToken) {
-                showHint("尚未連線 Explore，無法保存存檔");
+                showHint(tr("尚未連線 Explore，無法保存存檔"));
                 return false;
             }
 
             const payload = buildExploreSavePayload();
             if (!payload) {
-                showHint("目前無法取得玩家位置，無法保存存檔");
+                showHint(tr("目前無法取得玩家位置，無法保存存檔"));
                 return false;
             }
 
@@ -1829,16 +1842,16 @@
             const data = await response.json();
 
             if (!response.ok) {
-                showHint(`保存失敗: ${data.error || response.statusText}`);
+                showHint(tr("保存失敗: {reason}", { reason: data.error || response.statusText }));
                 return false;
             }
 
             rememberStoryPosition(data);
-            showHint("存檔已保存");
+            showHint(tr("存檔已保存"));
             return true;
         } catch (error) {
             console.error("Failed to save explore data", error);
-            showHint(`保存失敗: ${error.message || error}`);
+            showHint(tr("保存失敗: {reason}", { reason: error.message || error }));
             return false;
         }
     }
@@ -1846,7 +1859,7 @@
     async function loadExploreSaveData() {
         try {
             if (!exploreAuthToken) {
-                showHint("尚未連線 Explore，無法載入存檔");
+                showHint(tr("尚未連線 Explore，無法載入存檔"));
                 return false;
             }
 
@@ -1858,7 +1871,7 @@
             const data = await response.json();
 
             if (!response.ok) {
-                showHint(`載入失敗: ${data.error || response.statusText}`);
+                showHint(tr("載入失敗: {reason}", { reason: data.error || response.statusText }));
                 return false;
             }
 
@@ -1870,14 +1883,14 @@
             applyLoadTint();
 
             if (data.has_save) {
-                showHint(moved ? "存檔已載入" : "存檔已載入（未移動位置）");
+                showHint(moved ? tr("存檔已載入") : tr("存檔已載入（未移動位置）"));
             } else {
-                showHint(moved ? "沒有存檔，已移動到預設位置" : "沒有存檔，已套用預設位置");
+                showHint(moved ? tr("沒有存檔，已移動到預設位置") : tr("沒有存檔，已套用預設位置"));
             }
             return true;
         } catch (error) {
             console.error("Failed to load explore data", error);
-            showHint(`載入失敗: ${error.message || error}`);
+            showHint(tr("載入失敗: {reason}", { reason: error.message || error }));
             return false;
         }
     }
@@ -1926,7 +1939,7 @@
                     return;
                 }
                 if (isWorldMap || String(currentGuildId) !== requestedGuildId) return;
-                const guild_name = data.name || "未知伺服器";
+                const guild_name = data.name || tr("未知伺服器");
                 const guild_icon = data.icon_url || "lobby";
                 currentGuildName = guild_name;
                 currentGuildIcon = guild_icon;
@@ -2098,13 +2111,13 @@
         if (!isIgnoredMap() && currentGuildId && Object.keys(remotePlayerStates).length === 0) {
             emitJoinCurrentGuild();
         }
-        HintBar.show("已顯示線上玩家");
+        HintBar.show(tr("已顯示線上玩家"));
     }
 
     function hideOnlinePlayers() {
         onlinePlayersVisible = false;
         clearOtherPlayers();
-        HintBar.show("已隱藏線上玩家");
+        HintBar.show(tr("已隱藏線上玩家"));
     }
 
     function attachSpriteForUserId(userId) {
@@ -2411,15 +2424,15 @@
     // --- Patch commands ---
 
     Window_MenuCommand.prototype.addGuildsCommand = function () {
-        this.addCommand("伺服器清單", "openGuilds", true);
+        this.addCommand(tr("伺服器清單"), "openGuilds", true);
     }
 
     Window_MenuCommand.prototype.addSkinCommand = function () {
-        this.addCommand("皮膚商店", "changeSkin", true);
+        this.addCommand(tr("皮膚商店"), "changeSkin", true);
     }
 
     Window_MenuCommand.prototype.addPlayersCommand = function () {
-        this.addCommand("線上玩家", "showPlayers", true);
+        this.addCommand(tr("線上玩家"), "showPlayers", true);
     }
 
     const _Window_MenuCommand_makeCommandList = Window_MenuCommand.prototype.makeCommandList;
@@ -2492,11 +2505,11 @@
             const width = this.innerWidth - this.itemPadding() * 2;
             this.contents.fontSize = 28;
             this.changeTextColor(ColorManager.systemColor());
-            this.drawText("選擇伺服器", this.itemPadding(), 22, width, "center");
+            this.drawText(tr("選擇伺服器"), this.itemPadding(), 22, width, "center");
             this.resetTextColor();
             this.contents.fontSize = 18;
             this.contents.paintOpacity = 180;
-            this.drawText("要去哪個伺服器玩？", this.itemPadding(), 58, width, "center");
+            this.drawText(tr("要去哪個伺服器玩？"), this.itemPadding(), 58, width, "center");
             this.contents.paintOpacity = 255;
             this.resetFontSettings();
         }
@@ -2567,10 +2580,10 @@
             const count = Number(server.member_count ?? 0);
             const insideCount = Number(server.in_space_count ?? 0);
             const statusText = server.require_join
-                ? (server.is_member ? "私人" : "需要加入伺服器")
-                : (server.is_public ? "公開" : "私人");
-            const audienceText = `${count} 位成員`;
-            const insideText = `${insideCount} 線上`;
+                ? (server.is_member ? tr("私人") : tr("需要加入伺服器"))
+                : (server.is_public ? tr("公開") : tr("私人"));
+            const audienceText = tr("{count} 位成員", { count });
+            const insideText = tr("{count} 線上", { count: insideCount });
 
             this.contents.fontSize = 24;
             this.resetTextColor();
@@ -2674,7 +2687,7 @@
             this._skins = [];
             this._currentSkinId = null;
             this._balance = null;
-            this._currencyName = "全域幣";
+            this._currencyName = tr("全域幣");
             this.refresh();
         }
 
@@ -2690,7 +2703,7 @@
             this._skins = (data && data.skins) || [];
             this._currentSkinId = data && data.current_skin_id != null ? String(data.current_skin_id) : null;
             this._balance = data && data.balance != null ? Number(data.balance) : null;
-            this._currencyName = (data && data.currency_name) || "全域幣";
+            this._currencyName = (data && data.currency_name) || tr("全域幣");
             this.refresh();
             this.select(0);
         }
@@ -2712,12 +2725,12 @@
             const width = this.innerWidth - this.itemPadding() * 2;
             this.contents.fontSize = 24;
             this.changeTextColor(ColorManager.systemColor());
-            this.drawText("皮膚商店", this.itemPadding(), 4, width, "center");
+            this.drawText(tr("皮膚商店"), this.itemPadding(), 4, width, "center");
             this.resetTextColor();
             if (this._balance != null) {
                 this.contents.fontSize = 16;
                 this.contents.paintOpacity = 200;
-                this.drawText(`持有 ${this._currencyName}: ${Math.floor(this._balance)}`, this.itemPadding(), 34, width, "center");
+                this.drawText(tr("持有 {currency}: {amount}", { currency: this._currencyName, amount: Math.floor(this._balance) }), this.itemPadding(), 34, width, "center");
                 this.contents.paintOpacity = 255;
             }
             this.resetFontSettings();
@@ -2770,9 +2783,9 @@
             this.contents.paintOpacity = 180;
             let subText;
             if (isCurrent) {
-                subText = "使用中";
+                subText = tr("使用中");
             } else if (owned) {
-                subText = "已擁有";
+                subText = tr("已擁有");
             } else {
                 subText = `${skin.price} ${this._currencyName}`;
             }
@@ -2855,16 +2868,16 @@
                 });
                 const data = await res.json();
                 if (!res.ok) {
-                    showHint(data.error || '購買失敗');
+                    showHint(data.error || tr('購買失敗'));
                     SoundManager.playBuzzer();
                     return;
                 }
-                showHint(`已購買 ${skin.name}!`);
+                showHint(tr("已購買 {name}!", { name: skin.name }));
                 SoundManager.playShop();
                 await this.fetchSkins();
             } catch (e) {
                 console.error('Failed to buy skin', e);
-                showHint('購買失敗');
+                showHint(tr('購買失敗'));
             }
         }
 
@@ -2880,12 +2893,12 @@
                 });
                 const data = await res.json();
                 if (!res.ok) {
-                    showHint(data.error || '更換失敗');
+                    showHint(data.error || tr('更換失敗'));
                     SoundManager.playBuzzer();
                     return;
                 }
                 applySkinToSelf(skin.id);
-                showHint(`已換上 ${skin.name}`);
+                showHint(tr("已換上 {name}", { name: skin.name }));
                 SoundManager.playEquip();
                 if (!isIgnoredMap()) {
                     safeEmit('skin_change', { guild_id: currentGuildId, map_id: getCurrentMapId(), skin_id: skin.id });
@@ -2893,7 +2906,7 @@
                 await this.fetchSkins();
             } catch (e) {
                 console.error('Failed to set skin', e);
-                showHint('更換失敗');
+                showHint(tr('更換失敗'));
             }
         }
     }
@@ -2932,7 +2945,7 @@
             const width = this.innerWidth - this.itemPadding() * 2;
             this.contents.fontSize = 24;
             this.changeTextColor(ColorManager.systemColor());
-            this.drawText(`線上玩家 (${this._players.length})`, this.itemPadding(), 4, width, "center");
+            this.drawText(tr("線上玩家 ({count})", { count: this._players.length }), this.itemPadding(), 4, width, "center");
             this.resetTextColor();
             this.resetFontSettings();
         }
@@ -2976,14 +2989,16 @@
 
             this.contents.fontSize = 20;
             if (isMe) this.changeTextColor(ColorManager.powerUpColor());
-            this.drawText(nameText + (isMe ? " (你)" : ""), rect.x + 52, rect.y + 2, rect.width - 56, "left");
+            this.drawText(nameText + (isMe ? tr(" (你)") : ""), rect.x + 52, rect.y + 2, rect.width - 56, "left");
             this.resetTextColor();
 
             const mapId = player.map_id != null ? Number(player.map_id) : null;
-            const mapInfo = mapId != null && $dataMapInfos && $dataMapInfos[mapId] ? $dataMapInfos[mapId].name : null;
+            const mapInfo = mapId != null && MAP_PRESENCE_NAMES[mapId]
+                ? tr(MAP_PRESENCE_NAMES[mapId])
+                : (mapId != null && $dataMapInfos && $dataMapInfos[mapId] ? $dataMapInfos[mapId].name : null);
             this.contents.fontSize = 14;
             this.contents.paintOpacity = 170;
-            this.drawText(mapInfo ? `位於 ${mapInfo}` : "位置不明", rect.x + 52, rect.y + 26, rect.width - 56, "left");
+            this.drawText(mapInfo ? tr("位於 {name}", { name: mapInfo }) : tr("位置不明"), rect.x + 52, rect.y + 26, rect.width - 56, "left");
             this.contents.paintOpacity = 255;
             this.resetFontSettings();
         }
@@ -3239,22 +3254,22 @@
         shell.innerHTML = `
 <div id="ee-panel" style="position:absolute;left:64px;bottom:0;transform:translateX(-12px);opacity:0;transition:transform 220ms ease, opacity 220ms ease;pointer-events:none;background:linear-gradient(135deg, rgba(30,18,12,0.96), rgba(60,38,27,0.93));color:#fff;border-radius:16px;padding:12px;box-shadow:0 18px 38px rgba(0,0,0,0.42);border:1px solid rgba(255,255,255,0.1);width:308px;max-width:calc(100vw - 96px)">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-    <span style="font-weight:700;font-size:13px">🛠️ 地圖編輯</span>
-    <span style="font-size:11px;opacity:0.6">左鍵放置 / 右鍵吸取 / 1-4 圖層</span>
+    <span style="font-weight:700;font-size:13px">${tr("🛠️ 地圖編輯")}</span>
+    <span style="font-size:11px;opacity:0.6">${tr("左鍵放置 / 右鍵吸取 / 1-4 圖層")}</span>
   </div>
   <div style="display:flex;gap:4px;align-items:center;margin-bottom:8px">
-    <span style="font-size:12px;opacity:0.75">圖層</span>
+    <span style="font-size:12px;opacity:0.75">${tr("圖層")}</span>
     <div id="ee-layers" style="display:flex;gap:4px"></div>
     <span style="flex:1"></span>
-    <button id="ee-eraser" style="background:rgba(255,255,255,0.12);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px">🧽 橡皮擦</button>
+    <button id="ee-eraser" style="background:rgba(255,255,255,0.12);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px">${tr("🧽 橡皮擦")}</button>
   </div>
   <div id="ee-tabs" style="display:flex;gap:4px;margin-bottom:6px"></div>
   <div style="max-height:280px;overflow-y:auto;border-radius:8px;scrollbar-width:thin">
     <canvas id="ee-palette" style="display:block;cursor:pointer;image-rendering:pixelated"></canvas>
   </div>
-  <div style="font-size:11px;opacity:0.7;margin-top:6px">目前 Tile: <span id="ee-tile" style="font-weight:700">0</span></div>
+  <div style="font-size:11px;opacity:0.7;margin-top:6px">${tr("目前 Tile:")} <span id="ee-tile" style="font-weight:700">0</span></div>
 </div>
-<button id="ee-launcher" title="地圖編輯" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(255,170,64,0.28));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease, background 220ms ease">
+<button id="ee-launcher" title="${tr("地圖編輯")}" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(255,170,64,0.28));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease, background 220ms ease">
   <span style="font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,0.35)">🛠️</span>
 </button>`;
         document.body.appendChild(shell);
@@ -3269,9 +3284,9 @@
             isEditMode = !isEditMode;
             if (isEditMode) {
                 _switchPaletteTab(paletteTab);
-                showHint("編輯模式:左鍵放置、右鍵吸取");
+                showHint(tr("編輯模式:左鍵放置、右鍵吸取"));
             } else {
-                showHint("已離開編輯模式");
+                showHint(tr("已離開編輯模式"));
             }
             _updateEditorToolbar();
         };
@@ -3303,7 +3318,7 @@
             currentTileId = 0;
             _updateEditorToolbar();
             _renderPaletteCanvas();
-            showHint("已選擇橡皮擦(Tile 0)");
+            showHint(tr("已選擇橡皮擦(Tile 0)"));
         };
 
         const canvas = document.getElementById('ee-palette');
@@ -3419,7 +3434,7 @@
     Scene_Map.prototype.pickTile = function (x, y) {
         if (!$gameMap.isValid(x, y)) return;
         currentTileId = $gameMap.tileId(x, y, currentZ);
-        showHint(`已吸取 Tile ${currentTileId}(圖層 ${currentZ + 1})`);
+        showHint(tr("已吸取 Tile {tile}(圖層 {layer})", { tile: currentTileId, layer: currentZ + 1 }));
         _updateEditorToolbar();
         _renderPaletteCanvas();
     };
@@ -3436,7 +3451,7 @@
 
     async function authenticatedRequest(path, options = {}, isRetry = false) {
         if (!exploreAuthToken) {
-            const error = new Error("Explore 尚未完成 Discord 驗證。");
+            const error = new Error(tr("Explore 尚未完成 Discord 驗證。"));
             error.status = 401;
             throw error;
         }
