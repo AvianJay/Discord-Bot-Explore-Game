@@ -23,6 +23,10 @@
  * 留言跟著空間存在伺服器（note_post／note_remove），收起留言簿也不會消失；
  * 和聊天分開：聊天是當下的對話，留言是留下來給之後的人看的。
  * 有自己還沒看過的新留言時，留言簿上方會出現驚嘆號。
+ *
+ * 共同成長：大家在空間裡活動的時間（伺服器每分鐘替每位有在活動的玩家加一分鐘）
+ * 累積起來，解鎖目錄裡有 unlock（小時）的家具。佈置面板上方顯示進度，
+ * 還沒解鎖的家具有鎖頭、不能選；跨過門檻時房間裡每個人都會看到提示。
  */
 
 (() => {
@@ -54,6 +58,7 @@
         unknown_item: N_("找不到這個家具"),
         not_found: N_("這個物件已經不在了"),
         not_owner: N_("只能收回自己放的物件"),
+        locked: N_("這件家具還沒解鎖"),
     };
 
     const SEAT_MESSAGES = {
@@ -86,6 +91,7 @@
         guildId: null,
         objects: new Map(), // id -> { id, item_id, x, y, variant, placed_by }
         decor: null, // 後端 _build_space_decor_payload 的內容
+        growth: null, // { minutes }：大家在這個空間活動的時間加總
         userId: null,
         version: 0, // 任何會影響畫面或碰撞的變更都 +1
     };
@@ -173,6 +179,7 @@
                 seat: Boolean(entry.seat),
                 board: Boolean(entry.board),
                 layers: normalizeLayers(entry.layers),
+                unlock: Math.max(0, Number(entry.unlock) || 0), // 小時；0 = 一開始就能擺
             });
         }
         const categories = ((raw && raw.categories) || [])
@@ -305,6 +312,58 @@
 
     const isCurrent = (data) => Boolean(data && space.guildId && String(data.guild_id) === space.guildId);
 
+    // --- 共同成長 ---
+
+    const growthMinutes = () => (space.growth ? space.growth.minutes : 0);
+    const isUnlocked = (item) => !item.unlock || growthMinutes() >= item.unlock * 60;
+
+    /** 還沒解鎖的家具裡門檻最低的一件；全部解鎖時回傳 null。 */
+    function nextUnlock() {
+        let next = null;
+        for (const item of catalog.items.values()) {
+            if (!isUnlocked(item) && (!next || item.unlock < next.unlock)) next = item;
+        }
+        return next;
+    }
+
+    /** 分鐘換成小時：不到 10 小時留一位小數。up = 無條件進位（「還差多少」用）。 */
+    function formatHours(minutes, up) {
+        const hours = Math.max(0, Number(minutes) || 0) / 60;
+        const step = hours < 10 ? 10 : 1;
+        return String((up ? Math.ceil(hours * step) : Math.floor(hours * step)) / step);
+    }
+
+    function formatList(names) {
+        const locale = window.ExploreI18n ? window.ExploreI18n.locale() : undefined;
+        try {
+            return new Intl.ListFormat(locale, { style: "short", type: "conjunction" }).format(names);
+        } catch (error) {
+            return names.join(", ");
+        }
+    }
+
+    function normalizeGrowth(growth) {
+        return growth ? { minutes: Math.max(0, Number(growth.minutes) || 0) } : null;
+    }
+
+    /** 伺服器每分鐘送一次；跨過門檻時 unlocked 會列出剛解鎖的家具，房間裡每個人都看得到提示。 */
+    function onSpaceGrowth(data) {
+        if (!isCurrent(data)) return;
+        space.growth = normalizeGrowth(data);
+        const unlocked = (Array.isArray(data.unlocked) ? data.unlocked : [])
+            .map((id) => (catalog ? catalog.items.get(String(id)) : null))
+            .filter(Boolean);
+        if (!unlocked.length) {
+            renderGrowth(); // 只更新進度列：重畫整個格子會把捲動位置拉回最上面
+            return;
+        }
+        hint(tr("🌱 大家一起待滿 {hours} 小時，解鎖了新家具：{names}", {
+            hours: Math.max(...unlocked.map((item) => item.unlock)),
+            names: formatList(unlocked.map((item) => tr(item.name))),
+        }));
+        renderPanel();
+    }
+
     // --- DiscordExplore 呼叫的介面 ---
 
     function setSpace(guildId, data, userId) {
@@ -317,6 +376,7 @@
             }
         }
         space.decor = data && data.decor ? { ...data.decor } : null;
+        space.growth = normalizeGrowth(data && data.growth);
         space.userId = userId != null ? String(userId) : null;
         space.version++;
         setBoard(data);
@@ -331,6 +391,7 @@
         space.guildId = null;
         space.objects = new Map();
         space.decor = null;
+        space.growth = null;
         space.version++;
         setBoard(null);
         closePanel();
@@ -706,6 +767,10 @@
         }
         const item = catalog.items.get(tool.itemId);
         if (!item) return;
+        if (!isUnlocked(item)) {
+            hint(tr(MESSAGES.locked));
+            return;
+        }
         const anchor = anchorForTap(item, tx, ty);
         const problem = placementProblem(item, anchor.x, anchor.y);
         if (problem) {
@@ -946,6 +1011,13 @@
     <span id="ed-title" style="font-weight:700;font-size:13px"></span>
     <span id="ed-count" style="font-size:11px;opacity:0.7;white-space:nowrap"></span>
   </div>
+  <div id="ed-growth" style="display:none;margin-bottom:9px;font-size:11px">
+    <div id="ed-growth-text" style="font-weight:600"></div>
+    <div style="height:5px;border-radius:3px;background:rgba(255,255,255,0.14);margin:4px 0 3px;overflow:hidden">
+      <div id="ed-growth-bar" style="height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#6fcf7f,#d6f27c);transition:width 400ms ease"></div>
+    </div>
+    <div id="ed-growth-next" style="opacity:0.72"></div>
+  </div>
   <div style="display:flex;gap:4px;align-items:center;margin-bottom:8px">
     <div id="ed-tabs" style="display:flex;gap:4px;flex:1;min-width:0"></div>
     <button id="ed-remove" style="${BUTTON_STYLE}"></button>
@@ -1046,17 +1118,33 @@
         for (const item of catalog.items.values()) {
             if (item.category !== category) continue;
             const selected = Boolean(tool && tool.type === "place" && tool.itemId === item.id);
+            const locked = !isUnlocked(item);
             const button = document.createElement("button");
-            button.title = tr(item.name);
+            button.title = locked
+                ? tr("「{name}」要等大家在這裡累積 {hours} 小時才會解鎖", { name: tr(item.name), hours: item.unlock })
+                : tr(item.name);
             button.dataset.item = item.id;
+            if (locked) button.dataset.locked = "1";
             button.style.cssText = [
-                "height:50px", "border-radius:8px", "padding:0", "cursor:pointer",
+                "position:relative", "height:50px", "border-radius:8px", "padding:0",
+                `cursor:${locked ? "help" : "pointer"}`,
                 "display:flex", "align-items:center", "justify-content:center",
                 `border:2px solid ${selected ? "#5cffa9" : "transparent"}`,
-                `background:${selected ? "rgba(92,255,169,0.18)" : "rgba(255,255,255,0.1)"}`,
+                `background:${selected ? "rgba(92,255,169,0.18)" : locked ? "rgba(0,0,0,0.22)" : "rgba(255,255,255,0.1)"}`,
             ].join(";");
-            button.appendChild(thumbElement(item));
-            button.onclick = () => selectTool(selected ? null : { type: "place", itemId: item.id });
+            const thumb = thumbElement(item);
+            if (locked) thumb.style.filter = "grayscale(1) brightness(0.5)";
+            button.appendChild(thumb);
+            if (locked) {
+                // 數字是要累積的小時數；完整說明在 title 與點下去的提示
+                const tag = document.createElement("span");
+                tag.textContent = `🔒${item.unlock}`;
+                tag.style.cssText = "position:absolute;left:0;right:0;bottom:1px;font-size:10px;line-height:12px;color:#fff;text-shadow:0 1px 2px #000;text-align:center;white-space:nowrap;pointer-events:none";
+                button.appendChild(tag);
+            }
+            button.onclick = locked
+                ? () => hint(button.title)
+                : () => selectTool(selected ? null : { type: "place", itemId: item.id });
             grid.appendChild(button);
         }
     }
@@ -1098,10 +1186,44 @@
         if (!catalog) {
             document.getElementById("ed-tabs").textContent = "";
             document.getElementById("ed-grid").textContent = tr("家具目錄載入中…");
+            renderGrowth();
             return;
         }
         renderTabs();
         renderGrid();
+        renderGrowth();
+    }
+
+    /** 面板上方的共同成長進度：目前累積幾小時、離下一件還差多少。 */
+    function renderGrowth() {
+        const row = document.getElementById("ed-growth");
+        if (!row || !panelOpen) return;
+        const hasLocks = Boolean(catalog && [...catalog.items.values()].some((item) => item.unlock));
+        row.style.display = space.growth && hasLocks ? "block" : "none";
+        if (row.style.display === "none") return;
+
+        const minutes = growthMinutes();
+        document.getElementById("ed-growth-text").textContent =
+            tr("🌱 大家在這裡待了 {hours} 小時", { hours: formatHours(minutes) });
+        const next = nextUnlock();
+        const detail = document.getElementById("ed-growth-next");
+        const bar = document.getElementById("ed-growth-bar");
+        if (!next) {
+            detail.textContent = tr("所有家具都解鎖了");
+            bar.style.width = "100%";
+            return;
+        }
+        detail.textContent = tr("下一件「{name}」還差 {hours} 小時", {
+            name: tr(next.name),
+            hours: formatHours(next.unlock * 60 - minutes, true),
+        });
+        // 從上一個門檻量到下一個門檻
+        let previous = 0;
+        for (const item of catalog.items.values()) {
+            if (item.unlock && isUnlocked(item)) previous = Math.max(previous, item.unlock * 60);
+        }
+        const ratio = (minutes - previous) / Math.max(1, next.unlock * 60 - previous);
+        bar.style.width = `${Math.round(Math.max(0.02, Math.min(1, ratio)) * 100)}%`;
     }
 
     function refresh() {
@@ -1312,6 +1434,7 @@
         onNotePosted,
         onNoteRemoved,
         onNoteError,
+        onSpaceGrowth,
         closePanel,
         closeBoard,
         isCapturingInput,
@@ -1324,6 +1447,7 @@
             guildId: space.guildId,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
             decor: space.decor ? { ...space.decor } : null,
+            growth: space.growth ? { ...space.growth } : null,
             panelOpen,
             tool: tool ? { ...tool } : null,
             catalogLoaded: Boolean(catalog),
