@@ -382,11 +382,14 @@
                 console.log("No Guild ID provided, loading World Map");
             }
 
+            // 每一步完成時記一個時間點（ExploreTelemetry），Socket 連上後一起回報
+            markLogin("login_start");
             HintBar.show("正在取得用戶端資訊...");
             const statusRes = await fetch('/api/status');
             const statusData = await statusRes.json();
             clientId = statusData.id;
             console.log("Client ID fetched:", clientId);
+            markLogin("login_status");
 
             HintBar.show("正在連線至 Discord...");
             const module = await import('../libs/embedded-app-sdk/index.mjs');
@@ -395,6 +398,7 @@
             discordSdkModule = module;
             await discordSdk.ready();
             console.log("Discord SDK Ready");
+            markLogin("login_sdk");
 
             HintBar.show("正在登入...");
             const { code } = await discordSdk.commands.authorize({
@@ -404,6 +408,7 @@
                 prompt: "none",
                 scope: ["identify", "guilds", "rpc.activities.write"],
             });
+            markLogin("login_code");
 
             const response = await fetch(`/api/explore/authenticate`, {
                 method: "POST",
@@ -412,7 +417,9 @@
             });
             auth = await response.json();
             console.log("Authenticated with backend (discord token)", auth);
+            markLogin("login_exchange");
             await discordSdk.commands.authenticate({ access_token: auth.token });
+            markLogin("login_rpc");
             setupLayoutSupport();
 
             HintBar.show("正在取得身份資訊...");
@@ -429,6 +436,7 @@
             }
             exploreAuthToken = tokenData.auth_token;
             console.log("Explore auth_token ready");
+            markLogin("login_token");
 
             loadStoryFlags();
             ensureMusicStatePolling();
@@ -559,7 +567,23 @@
         }
     }
 
-    // 開機時間量測：每次啟動只回報一次（見 ExploreTelemetry.js）
+    // 開機時間量測（見 ExploreTelemetry.js）
+    function markLogin(name) {
+        const telemetry = window.ExploreTelemetry;
+        if (telemetry && typeof telemetry.markLogin === "function") telemetry.markLogin(name);
+    }
+
+    // 登入各步驟：Socket 第一次連上就回報，不等玩家離開等待室，
+    // 這樣在等待室就關掉的人也會被算到。每次啟動只回報一次。
+    let loginTelemetrySent = false;
+    function sendLoginTelemetry() {
+        const telemetry = window.ExploreTelemetry;
+        if (loginTelemetrySent || !telemetry || !socket || !socket.connected) return;
+        socket.emit('telemetry_login', { marks: telemetry.snapshot() });
+        loginTelemetrySent = true;
+    }
+
+    // 開機各階段：開機完成後回報一次
     let bootTelemetrySent = false;
     function sendBootTelemetry() {
         const telemetry = window.ExploreTelemetry;
@@ -667,6 +691,7 @@
             // 重連時自動重新加入房間（首次連線在等待室不加入）
             emitJoinCurrentGuild();
             fetchMusicState();
+            sendLoginTelemetry();
             sendBootTelemetry();
         });
 
