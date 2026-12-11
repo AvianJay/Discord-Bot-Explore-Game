@@ -17,5 +17,6 @@ var $plugins =
 {"name":"MyUtils","status":true,"description":"Some utility commands.","parameters":{}},
 {"name":"HintBar","status":true,"description":"在畫面下方顯示一條黑色漸層提示條（與文字同高，左右透明、中間最明顯）。","parameters":{}},
 {"name":"CGMZ_Core","status":true,"description":"Core CGMZ Plugin, should be placed above all other CGMZ Plugins.","parameters":{"Check for Updates":"true","Dev Tools on Start":"false","Show FPS Counter":"false","Fullscreen":"false","Simulate Production Env":"false","Force Locale":"","Fallback Locale":"en-US"}},
-{"name":"CGMZ_ToastManager","status":true,"description":"信息弹窗系统（配合作者各类插件进行提示）","parameters":{"Max Window Count":"1","Spacing":"12","Width":"360","Fixed Width":"false","Height":"2","Fixed Height":"true","Display Time":"240","Display From Bottom":"true"}}
+{"name":"CGMZ_ToastManager","status":true,"description":"信息弹窗系统（配合作者各类插件进行提示）","parameters":{"Max Window Count":"1","Spacing":"12","Width":"360","Fixed Width":"false","Height":"2","Fixed Height":"true","Display Time":"240","Display From Bottom":"true"}},
+{"name":"ExploreTelemetry","status":true,"description":"Explore 開機時間量測（匿名，只回報各階段的累計毫秒）","parameters":{}}
 ];
