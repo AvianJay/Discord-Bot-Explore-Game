@@ -392,6 +392,7 @@
         if (fromHostname) return fromHostname;
         const statusRes = await fetch('/api/status');
         const statusData = await statusRes.json();
+        markLogin("login_status");
         return statusData.id;
     }
 
@@ -427,6 +428,7 @@
         let discordToken = credentials.discord_token;
         if (!discordToken) {
             discordToken = (await postJson('/api/explore/authenticate', { code: credentials.code })).token;
+            markLogin("login_exchange");
             if (!discordToken) {
                 const error = new Error(tr("無法取得 Discord token"));
                 error.status = 401;
@@ -453,6 +455,8 @@
     }
 
     async function runLogin() {
+        // 每一步完成時記一個時間點（ExploreTelemetry），登入完成後一起回報
+        markLogin("login_start");
         loginHint(N_("正在連線至 Discord..."));
         const [resolvedClientId, module] = await Promise.all([
             resolveClientId(),
@@ -463,9 +467,13 @@
         discordSdkModule = module;
         await discordSdk.ready();
         console.log("Discord SDK Ready");
+        markLogin("login_sdk");
 
         loginHint(N_("正在登入..."));
-        const session = await openExploreSession({ code: await authorizeWithDiscord() });
+        const code = await authorizeWithDiscord();
+        markLogin("login_code");
+        const session = await openExploreSession({ code });
+        markLogin("login_token");
         auth = { token: session.discord_token };
         exploreAuthToken = session.auth_token;
         if (session.user && session.user.name) myName = session.user.name;
@@ -481,6 +489,7 @@
         loginHint(N_("正在連線至伺服器..."));
         connectSocket();
         await discordSdk.commands.authenticate({ access_token: auth.token });
+        markLogin("login_rpc");
         setupLayoutSupport();
         return session;
     }
@@ -555,6 +564,7 @@
             // 初始化完成，設定開關讓事件繼續流程
             HintBar.show(tr("準備完成"));
             if (switchId) $gameSwitches.setValue(switchId, true);
+            sendLoginTelemetry();
         } catch (e) {
             console.error("Failed to finish Explore initialization", e);
             HintBar.show(tr("初始化失敗: {reason}", { reason: e.message || e }));
@@ -663,7 +673,34 @@
         }
     }
 
-    // 開機時間量測：每次啟動只回報一次（見 ExploreTelemetry.js）
+    // 開機時間量測（見 ExploreTelemetry.js）
+    // 登入在 plugin 載入時就開始，比 ExploreTelemetry 這個 plugin 早，先記下時間，之後再補進去。
+    const pendingLoginMarks = [];
+    function flushLoginMarks() {
+        const telemetry = window.ExploreTelemetry;
+        if (!telemetry || typeof telemetry.markLogin !== "function") return null;
+        for (const [name, at] of pendingLoginMarks.splice(0)) telemetry.markLogin(name, at);
+        return telemetry;
+    }
+    function markLogin(name) {
+        pendingLoginMarks.push([name, performance.now()]);
+        flushLoginMarks();
+    }
+
+    // 登入各步驟：登入完成（開關 1 開啟）而且 Socket 連上後回報，不等玩家離開等待室，
+    // 這樣在等待室就關掉的人也會被算到。每次啟動只回報一次。
+    // Socket 和 Discord 用戶端的驗證同時進行，所以要等登入完成，才量得到最後一步。
+    let loginTelemetrySent = false;
+    function sendLoginTelemetry() {
+        const telemetry = flushLoginMarks();
+        if (loginTelemetrySent || !telemetry || !socket || !socket.connected) return;
+        const marks = telemetry.snapshot();
+        if (marks.auth == null) return;
+        socket.emit('telemetry_login', { marks });
+        loginTelemetrySent = true;
+    }
+
+    // 開機各階段：開機完成後回報一次
     let bootTelemetrySent = false;
     function sendBootTelemetry() {
         const telemetry = window.ExploreTelemetry;
@@ -752,6 +789,7 @@
             // 重連時自動重新加入房間（首次連線在等待室不加入）
             emitJoinCurrentGuild();
             fetchMusicState();
+            sendLoginTelemetry();
             sendBootTelemetry();
         });
 
