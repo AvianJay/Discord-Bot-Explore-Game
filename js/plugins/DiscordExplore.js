@@ -637,7 +637,23 @@
         }
     }
 
-    // 開機時間量測：每次啟動只回報一次（見 ExploreTelemetry.js）
+    // 開機時間量測（見 ExploreTelemetry.js）
+    function markLogin(name) {
+        const telemetry = window.ExploreTelemetry;
+        if (telemetry && typeof telemetry.markLogin === "function") telemetry.markLogin(name);
+    }
+
+    // 登入各步驟：Socket 第一次連上就回報，不等玩家離開等待室，
+    // 這樣在等待室就關掉的人也會被算到。每次啟動只回報一次。
+    let loginTelemetrySent = false;
+    function sendLoginTelemetry() {
+        const telemetry = window.ExploreTelemetry;
+        if (loginTelemetrySent || !telemetry || !socket || !socket.connected) return;
+        socket.emit('telemetry_login', { marks: telemetry.snapshot() });
+        loginTelemetrySent = true;
+    }
+
+    // 開機各階段：開機完成後回報一次
     let bootTelemetrySent = false;
     function sendBootTelemetry() {
         const telemetry = window.ExploreTelemetry;
@@ -726,6 +742,7 @@
             // 重連時自動重新加入房間（首次連線在等待室不加入）
             emitJoinCurrentGuild();
             fetchMusicState();
+            sendLoginTelemetry();
             sendBootTelemetry();
         });
 
