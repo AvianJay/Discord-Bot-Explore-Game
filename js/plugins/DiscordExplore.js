@@ -763,6 +763,13 @@
             scheduleSocketReauth();
         });
 
+        socket.on('disconnect', (reason) => {
+            // 伺服器主動斷線（登入 token 過期）時 socket.io 不會自己重連：換新 token 後手動重連
+            if (reason !== 'io server disconnect') return;
+            console.warn("Socket disconnected by the server");
+            scheduleSocketReauth();
+        });
+
         socket.on('joined', (data) => {
             myUserId = data.user_id;
             if (data.level != null) myLevel = Number(data.level);
