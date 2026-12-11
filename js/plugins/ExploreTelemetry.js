@@ -36,9 +36,9 @@
     const marks = {};
     const readyListeners = [];
 
-    function mark(name) {
+    function mark(name, at) {
         if (marks[name] != null) return;
-        marks[name] = Math.round(performance.now());
+        marks[name] = Math.round(typeof at === "number" && at >= 0 ? at : performance.now());
         if (name !== "ready") return;
         for (const listener of readyListeners.splice(0)) {
             try {
@@ -71,9 +71,12 @@
     window.ExploreTelemetry = Object.freeze({
         isComplete: () => marks.ready != null,
         snapshot: () => Object.assign({}, marks),
-        /** 登入流程每完成一步記一次；只接受 login_ 開頭的名稱，開機階段仍由本 plugin 自己記 */
-        markLogin(name) {
-            if (LOGIN_MARK.test(String(name))) mark(String(name));
+        /**
+         * 登入流程每完成一步記一次；只接受 login_ 開頭的名稱，開機階段仍由本 plugin 自己記。
+         * at：發生的時間（performance.now()）。登入在本 plugin 載入前就開始，先記下的步驟晚點補進來。
+         */
+        markLogin(name, at) {
+            if (LOGIN_MARK.test(String(name))) mark(String(name), at);
         },
         onReady(listener) {
             if (marks.ready != null) listener();
