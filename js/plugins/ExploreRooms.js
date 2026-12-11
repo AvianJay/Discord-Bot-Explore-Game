@@ -34,6 +34,12 @@
  * 風琴上方顯示曲名、飄出音符；面向它按確定鍵或點它，打開正在演奏的曲目卡片。
  * 伺服器只把曲名送給看得到那個語音頻道的成員（space_music），其他人看到的是安靜的風琴。
  * 和 Yee 在同一個語音頻道的人，卡片上可以直接打開原本的音樂播放器。
+ *
+ * 門牌與最近來過的人：門口右邊的牆上掛著伺服器的圖示與名稱，面向它按確定鍵或點它，
+ * 打開門牌卡片，看最近 7 天來過的成員（現在在房間裡的標「在這裡」）。
+ * 名單只有伺服器成員看得到；其他伺服器來的訪客只顯示人數。
+ * 每個人都可以勾選「不要把我列進最近來過的人」，伺服器會刪掉他在所有空間的到訪紀錄。
+ * 進入空間時，提示列會帶一句最近來過誰，讓沒人在線時房間也不是空的。
  */
 
 (() => {
@@ -99,6 +105,8 @@
         objects: new Map(), // id -> { id, item_id, x, y, variant, placed_by }
         decor: null, // 後端 _build_space_decor_payload 的內容
         growth: null, // { minutes }：大家在這個空間活動的時間加總
+        server: null, // 門牌：{ name, icon_url, is_public }
+        visits: null, // 後端 _build_space_visits_payload 的內容
         userId: null,
         version: 0, // 任何會影響畫面或碰撞的變更都 +1
     };
@@ -129,6 +137,16 @@
     };
     // 最近一次收到的 space_music。可能比空間資料早到，進空間時再拿來用：{ guildId, song }
     let lastMusic = null;
+
+    // 門牌：掛在門口（11, 11）右邊的牆頂上，從 (12, 11) 往右佔 tiles 格
+    const DOOR_PLATE = { x: 12, y: 11, minTiles: 2, maxTiles: 5 };
+    const doorCard = {
+        open: false,
+        tiles: 3, // 門牌實際畫出來的寬度（格），點擊範圍跟著它
+        loading: false, // 正在重新讀名單
+        saving: false, // 正在送出「不要列出我」
+        status: "", // 卡片裡的錯誤訊息
+    };
 
     const bridge = () => window.DiscordExploreBridge || null;
 
@@ -397,14 +415,18 @@
         }
         space.decor = data && data.decor ? { ...data.decor } : null;
         space.growth = normalizeGrowth(data && data.growth);
+        space.server = normalizeServer(data && data.server);
+        space.visits = normalizeVisits(data && data.visits);
         space.userId = userId != null ? String(userId) : null;
         space.version++;
         setBoard(data);
         setSong(lastMusic && lastMusic.guildId === space.guildId ? lastMusic.song : null);
         closeJukebox();
+        closeDoorCard();
         if (!canDecorate()) closePanel();
         loadCatalog();
         refresh();
+        hintRecentVisitors();
     }
 
     function clear() {
@@ -414,10 +436,13 @@
         space.objects = new Map();
         space.decor = null;
         space.growth = null;
+        space.server = null;
+        space.visits = null;
         space.version++;
         setBoard(null);
         setSong(null);
         closeJukebox();
+        closeDoorCard();
         closePanel();
         refresh();
     }
@@ -612,6 +637,7 @@
     function openBoard() {
         closePanel();
         closeJukebox();
+        closeDoorCard();
         board.open = true;
         board.status = "";
         markSeen();
@@ -749,6 +775,7 @@
     function openJukebox() {
         closePanel();
         closeBoard();
+        closeDoorCard();
         jukebox.open = true;
         renderJukebox();
     }
@@ -759,28 +786,168 @@
         renderJukebox();
     }
 
-    /** 留言簿或曲目卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
-    const isModalOpen = () => board.open || jukebox.open;
+    // --- 門牌與最近來過的人 ---
+
+    function normalizeServer(server) {
+        if (!server || !server.name) return null;
+        return {
+            name: String(server.name),
+            iconUrl: server.icon_url ? String(server.icon_url) : "",
+            isPublic: Boolean(server.is_public),
+        };
+    }
+
+    function normalizeVisits(visits) {
+        if (!visits) return null;
+        return {
+            hidden: Boolean(visits.hidden),
+            canSee: Boolean(visits.can_see),
+            keepDays: Number(visits.keep_days) || 7,
+            members: (Array.isArray(visits.members) ? visits.members : [])
+                .filter((member) => member && member.user_id != null)
+                .map((member) => ({
+                    userId: String(member.user_id),
+                    name: String(member.name || ""),
+                    ts: Number(member.ts) || 0,
+                })),
+            more: Math.max(0, Number(visits.more) || 0),
+            others: Math.max(0, Number(visits.others) || 0),
+        };
+    }
+
+    /** 門牌所在的格子：門口右邊那一排牆頂，寬度跟著門牌畫出來的大小。 */
+    function doorPlateAt(x, y) {
+        if (!space.server || y !== DOOR_PLATE.y) return false;
+        return x >= DOOR_PLATE.x && x < DOOR_PLATE.x + doorCard.tiles;
+    }
+
+    function tryOpenDoorPlate(x, y) {
+        if (!isSpaceActive() || isCapturingInput() || !doorPlateAt(x, y)) return false;
+        openDoorCard();
+        return true;
+    }
+
+    function openDoorCard() {
+        closePanel();
+        closeBoard();
+        closeJukebox();
+        doorCard.open = true;
+        doorCard.status = "";
+        renderDoorCard();
+        refreshVisits();
+    }
+
+    function closeDoorCard() {
+        if (!doorCard.open) return;
+        doorCard.open = false;
+        renderDoorCard();
+    }
+
+    /** 打開卡片時重新讀一次名單（空間資料是進來時讀的，可能已經過了一陣子）。 */
+    function refreshVisits() {
+        const b = bridge();
+        const guildId = space.guildId;
+        if (!guildId || !b || typeof b.request !== "function") return;
+        doorCard.loading = true;
+        renderDoorCard();
+        b.request(`/api/explore/space/${encodeURIComponent(guildId)}/visits`)
+            .then((data) => {
+                if (space.guildId !== guildId) return;
+                space.visits = normalizeVisits(data);
+            })
+            .catch((error) => console.warn("[ExploreRooms] 讀取最近來過的人失敗", error))
+            .finally(() => {
+                doorCard.loading = false;
+                renderDoorCard();
+            });
+    }
+
+    /** 「不要把我列進最近來過的人」：伺服器會刪掉自己在所有空間的紀錄。 */
+    function setVisitsHidden(hidden) {
+        const b = bridge();
+        if (!space.visits || doorCard.saving || !b || typeof b.request !== "function") return;
+        doorCard.saving = true;
+        doorCard.status = "";
+        renderDoorCard();
+        b.request("/api/explore/visits/hidden", { method: "POST", body: JSON.stringify({ hidden: Boolean(hidden) }) })
+            .then((data) => {
+                if (space.visits) space.visits.hidden = Boolean(data && data.hidden);
+            })
+            .catch((error) => {
+                console.warn("[ExploreRooms] 更新到訪設定失敗", error);
+                doorCard.status = tr("設定沒有存好，等一下再試");
+            })
+            .finally(() => {
+                doorCard.saving = false;
+                renderDoorCard();
+            });
+    }
+
+    /** 現在在房間裡的其他玩家（遠端玩家是 uniqueId 以 explore_remote_player: 開頭的事件）。 */
+    function presentUserIds() {
+        const ids = new Set();
+        if (typeof $gameMap === "undefined" || !$gameMap) return ids;
+        for (const event of $gameMap.events()) {
+            if (!isRemotePlayer(event)) continue;
+            ids.add(event._eventData.uniqueId.slice("explore_remote_player:".length));
+        }
+        return ids;
+    }
+
+    /** 進入空間時：提示最近來過的人（最多三個名字），讓沒人在線時房間也不是空的。 */
+    function hintRecentVisitors() {
+        const visits = space.visits;
+        if (!visits || !visits.canSee || !visits.members.length) return;
+        const names = visits.members.slice(0, 3).map((member) => member.name);
+        const rest = visits.members.length - names.length + visits.more;
+        hint(rest > 0
+            ? tr("👣 最近來過：{names} 和另外 {count} 人", { names: formatList(names), count: rest })
+            : tr("👣 最近來過：{names}", { names: formatList(names) }));
+    }
+
+    /** 「3 小時前」這種說法，依遊戲語言。 */
+    function formatAgo(ts) {
+        const seconds = Math.max(0, Date.now() / 1000 - Number(ts || 0));
+        const locale = window.ExploreI18n ? window.ExploreI18n.locale() : undefined;
+        let value = -Math.max(1, Math.round(seconds / 60));
+        let unit = "minute";
+        if (seconds >= 86400) {
+            value = -Math.round(seconds / 86400);
+            unit = "day";
+        } else if (seconds >= 3600) {
+            value = -Math.round(seconds / 3600);
+            unit = "hour";
+        }
+        try {
+            return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(value, unit);
+        } catch (error) {
+            return new Date(Number(ts) * 1000).toLocaleString();
+        }
+    }
+
+    /** 留言簿、曲目卡片或門牌卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
+    const isModalOpen = () => board.open || jukebox.open || doorCard.open;
 
     function closeModal() {
         closeBoard();
         closeJukebox();
+        closeDoorCard();
     }
 
-    // 面向座位、留言簿或自動風琴按確定鍵
+    // 面向座位、留言簿、自動風琴或門牌按確定鍵
     const _Game_Player_triggerButtonAction = Game_Player.prototype.triggerButtonAction;
     Game_Player.prototype.triggerButtonAction = function () {
         if (_Game_Player_triggerButtonAction.call(this)) return true;
         if (!Input.isTriggered("ok")) return false;
         const x = $gameMap.roundXWithDirection(this.x, this.direction());
         const y = $gameMap.roundYWithDirection(this.y, this.direction());
-        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y);
+        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y);
     };
 
-    // 點座位、留言簿或自動風琴：走到旁邊、面向它時坐下或打開
+    // 點座位、留言簿、自動風琴或門牌：走到旁邊、面向它時坐下或打開
     const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
     Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
-        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2)) {
+        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2)) {
             $gameTemp.clearDestination();
             return true;
         }
@@ -1041,6 +1208,120 @@
         return sharedNoteBitmaps;
     }
 
+    const PLATE_HEIGHT = 38;
+    const PLATE_ICON = 28;
+    const PLATE_PAD = 8;
+
+    function roundRectPath(context, x, y, width, height, radius) {
+        context.beginPath();
+        if (typeof context.roundRect === "function") context.roundRect(x, y, width, height, radius);
+        else context.rect(x, y, width, height);
+    }
+
+    /**
+     * 門牌：門口右邊牆上的木牌，伺服器圖示加名稱。畫在角色下面（z 1），走過的人會擋在它前面。
+     * 寬度跟著名稱長短（2～5 格），點擊範圍（doorCard.tiles）跟著畫出來的寬度。
+     */
+    class Sprite_ExploreDoorPlate extends Sprite {
+        constructor() {
+            super(new Bitmap(DOOR_PLATE.maxTiles * TILE, TILE));
+            this.z = 1;
+            this._key = null;
+            this._icon = null;
+            this.visible = false;
+        }
+
+        update() {
+            super.update();
+            const server = isSpaceActive() ? space.server : null;
+            const key = server ? `${server.name}|${server.iconUrl}` : null;
+            if (key !== this._key) {
+                this._key = key;
+                this.loadIcon(server);
+                this.redraw(server);
+            }
+            this.visible = Boolean(server);
+            if (!server) return;
+            const tw = $gameMap.tileWidth();
+            const th = $gameMap.tileHeight();
+            this.scale.x = tw / TILE;
+            this.scale.y = th / TILE;
+            this.x = Math.round($gameMap.adjustX(DOOR_PLATE.x) * tw);
+            this.y = Math.round($gameMap.adjustY(DOOR_PLATE.y) * th);
+        }
+
+        loadIcon(server) {
+            const icon = server && server.iconUrl ? ImageManager.loadBitmapFromUrl(server.iconUrl) : null;
+            this._icon = icon;
+            if (icon && !icon.isReady()) {
+                icon.addLoadListener(() => {
+                    if (this._icon === icon && this._key) this.redraw(space.server);
+                });
+            }
+        }
+
+        redraw(server) {
+            const bitmap = this.bitmap;
+            bitmap.clear();
+            if (!server) return;
+            bitmap.fontSize = 15;
+            const textX = PLATE_PAD + PLATE_ICON + 6;
+            const name = fitText(bitmap, server.name, DOOR_PLATE.maxTiles * TILE - textX - PLATE_PAD - 4);
+            const wanted = textX + Math.ceil(bitmap.measureTextWidth(name)) + PLATE_PAD + 4;
+            const tiles = Math.max(DOOR_PLATE.minTiles, Math.min(DOOR_PLATE.maxTiles, Math.ceil(wanted / TILE)));
+            doorCard.tiles = tiles;
+
+            // 木牌：上亮下暗的漸層、深色外框、內側一圈淡淡的亮邊、四角的金色釘子
+            const context = bitmap.context;
+            const left = 2;
+            const top = (TILE - PLATE_HEIGHT) / 2;
+            const width = tiles * TILE - 4;
+            context.save();
+            const wood = context.createLinearGradient(0, top, 0, top + PLATE_HEIGHT);
+            wood.addColorStop(0, "#a2713c");
+            wood.addColorStop(1, "#6b431d");
+            roundRectPath(context, left, top, width, PLATE_HEIGHT, 6);
+            context.fillStyle = wood;
+            context.fill();
+            context.lineWidth = 2;
+            context.strokeStyle = "#3d2510";
+            context.stroke();
+            roundRectPath(context, left + 3, top + 3, width - 6, PLATE_HEIGHT - 6, 4);
+            context.lineWidth = 1;
+            context.strokeStyle = "rgba(255,228,170,0.28)";
+            context.stroke();
+            context.fillStyle = "#e8c46a";
+            for (const [nx, ny] of [[left + 5, top + 5], [left + width - 5, top + 5], [left + 5, top + PLATE_HEIGHT - 5], [left + width - 5, top + PLATE_HEIGHT - 5]]) {
+                context.beginPath();
+                context.arc(nx, ny, 1.6, 0, Math.PI * 2);
+                context.fill();
+            }
+            context.restore();
+
+            // 圖示（圓角）；沒有圖示或載入失敗時畫一間小房子
+            const iconY = (TILE - PLATE_ICON) / 2;
+            const icon = this._icon;
+            if (icon && icon.isReady() && icon.width > 0) {
+                context.save();
+                roundRectPath(context, PLATE_PAD, iconY, PLATE_ICON, PLATE_ICON, 7);
+                context.clip();
+                bitmap.blt(icon, 0, 0, icon.width, icon.height, PLATE_PAD, iconY, PLATE_ICON, PLATE_ICON);
+                context.restore();
+            } else {
+                bitmap.fontSize = 20;
+                bitmap.outlineWidth = 0;
+                bitmap.drawText("🏠", PLATE_PAD, 0, PLATE_ICON, TILE, "center");
+            }
+
+            bitmap.fontSize = 15;
+            bitmap.outlineWidth = 3;
+            bitmap.outlineColor = "rgba(40,20,5,0.75)";
+            bitmap.textColor = "#fff3d6";
+            bitmap.drawText(name, textX, 0, tiles * TILE - textX - PLATE_PAD, TILE, "left");
+            bitmap.baseTexture.update();
+        }
+    }
+
     class Sprite_ExploreFurniture extends Sprite {
         constructor(object, item) {
             super();
@@ -1156,6 +1437,8 @@
         this._exploreFurnitureVersion = null;
         this._exploreFurnitureGhost = new Sprite_ExploreFurnitureGhost();
         this._tilemap.addChild(this._exploreFurnitureGhost);
+        this._exploreDoorPlate = new Sprite_ExploreDoorPlate();
+        this._tilemap.addChild(this._exploreDoorPlate);
     };
 
     const _Spriteset_Map_update = Spriteset_Map.prototype.update;
@@ -1879,6 +2162,126 @@
         }
     }
 
+    // --- 門牌卡片（DOM，畫面中央；背景點一下就關掉） ---
+
+    function ensureDoorCard() {
+        let shell = document.getElementById("explore-door-shell");
+        if (shell) return shell;
+        shell = document.createElement("div");
+        shell.id = "explore-door-shell";
+        shell.style.cssText = "position:fixed;inset:0;z-index:9998;display:none;font-family:sans-serif";
+        shell.innerHTML = `
+<div id="ex-backdrop" style="position:absolute;inset:0;background:rgba(0,0,0,0.35)"></div>
+<div id="ex-panel" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:330px;max-width:calc(100vw - 32px);max-height:calc(100vh - 48px);display:flex;flex-direction:column;background:linear-gradient(135deg, rgba(58,38,20,0.97), rgba(104,70,38,0.95));color:#fff;border-radius:16px;padding:14px;box-shadow:0 18px 38px rgba(0,0,0,0.45);border:1px solid rgba(255,228,170,0.2);box-sizing:border-box">
+  <div style="display:flex;align-items:center;gap:10px">
+    <div style="width:44px;height:44px;border-radius:12px;flex:none;background:rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;overflow:hidden">
+      <img id="ex-icon" alt="" style="width:100%;height:100%;object-fit:cover;display:none">
+      <span id="ex-icon-fallback" style="font-size:22px">🏠</span>
+    </div>
+    <div style="min-width:0;flex:1">
+      <div id="ex-name" style="font-weight:700;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+      <div id="ex-kind" style="font-size:11px;opacity:0.72;margin-top:2px"></div>
+    </div>
+    <button id="ex-close" style="${BUTTON_STYLE};font-size:14px;padding:2px 9px;align-self:flex-start">✕</button>
+  </div>
+  <div id="ex-heading" style="font-size:12px;font-weight:700;margin:14px 0 6px;color:#ffe1a6"></div>
+  <div id="ex-list" style="flex:1;min-height:30px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;scrollbar-width:thin"></div>
+  <div id="ex-note" style="font-size:11px;opacity:0.75;line-height:1.5;margin-top:8px"></div>
+  <label id="ex-hide-row" style="display:flex;align-items:flex-start;gap:6px;font-size:12px;margin-top:12px;cursor:pointer;line-height:1.45">
+    <input id="ex-hide" type="checkbox" style="margin:2px 0 0">
+    <span><span id="ex-hide-label"></span><br><span id="ex-hide-help" style="font-size:10px;opacity:0.65"></span></span>
+  </label>
+  <div id="ex-status" style="font-size:11px;color:#ffcf8a;min-height:0;margin-top:4px"></div>
+</div>`;
+        document.body.appendChild(shell);
+        shieldFromGame(shell);
+        document.getElementById("ex-backdrop").onclick = () => closeDoorCard();
+        document.getElementById("ex-close").onclick = () => closeDoorCard();
+        document.getElementById("ex-hide").onchange = (event) => setVisitsHidden(event.target.checked);
+        const icon = document.getElementById("ex-icon");
+        icon.onerror = () => {
+            icon.style.display = "none";
+            document.getElementById("ex-icon-fallback").style.display = "inline";
+        };
+        // 選單被停用時 isMenuCalled 不會被呼叫，Esc 也要能關
+        document.addEventListener("keydown", (event) => {
+            if (doorCard.open && event.key === "Escape") {
+                closeDoorCard();
+                Input.clear();
+            }
+        });
+        return shell;
+    }
+
+    function visitorRow(member, present) {
+        const row = document.createElement("div");
+        row.dataset.visitor = member.userId;
+        row.style.cssText = "display:flex;justify-content:space-between;align-items:baseline;gap:8px;background:rgba(0,0,0,0.18);border-radius:8px;padding:5px 9px";
+        const name = document.createElement("span");
+        name.textContent = member.name || "?";
+        name.style.cssText = "font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0";
+        const when = document.createElement("span");
+        when.className = "ex-when";
+        when.textContent = present ? tr("在這裡") : formatAgo(member.ts);
+        when.style.cssText = `font-size:11px;white-space:nowrap;${present ? "color:#9ff5b0;font-weight:700" : "opacity:0.7"}`;
+        row.append(name, when);
+        return row;
+    }
+
+    function renderDoorCard() {
+        if (!doorCard.open && !document.getElementById("explore-door-shell")) return;
+        const shell = ensureDoorCard();
+        shell.style.display = doorCard.open ? "block" : "none";
+        if (!doorCard.open) return;
+
+        const server = space.server || { name: "", iconUrl: "", isPublic: false };
+        document.getElementById("ex-name").textContent = server.name;
+        document.getElementById("ex-kind").textContent = server.isPublic ? tr("公開空間：其他伺服器的人也能來參觀") : tr("成員限定的空間");
+        const icon = document.getElementById("ex-icon");
+        const fallback = document.getElementById("ex-icon-fallback");
+        if (server.iconUrl) {
+            if (icon.getAttribute("src") !== server.iconUrl) icon.src = server.iconUrl;
+            icon.style.display = "block";
+            fallback.style.display = "none";
+        } else {
+            icon.removeAttribute("src");
+            icon.style.display = "none";
+            fallback.style.display = "inline";
+        }
+
+        const visits = space.visits || normalizeVisits({});
+        document.getElementById("ex-heading").textContent =
+            tr("👣 最近 {days} 天來過的人", { days: visits.keepDays });
+        const list = document.getElementById("ex-list");
+        list.textContent = "";
+        const note = document.getElementById("ex-note");
+        if (!visits.canSee) {
+            note.textContent = tr("你是來參觀的訪客。最近來過的人只有這個伺服器的成員看得到。");
+        } else {
+            const present = presentUserIds();
+            for (const member of visits.members) list.appendChild(visitorRow(member, present.has(member.userId)));
+            if (!visits.members.length) {
+                const empty = document.createElement("div");
+                empty.textContent = doorCard.loading ? tr("載入中…") : tr("最近還沒有其他成員來過。");
+                empty.style.cssText = "font-size:12px;opacity:0.7;padding:6px 0";
+                list.appendChild(empty);
+            }
+            const extra = [];
+            if (visits.more) extra.push(tr("還有 {count} 位成員也來過。", { count: visits.more }));
+            if (visits.others) extra.push(tr("另外有 {count} 位其他伺服器的訪客來過。", { count: visits.others }));
+            note.textContent = extra.join(" ");
+        }
+
+        const hide = document.getElementById("ex-hide");
+        hide.checked = Boolean(visits.hidden);
+        hide.disabled = doorCard.saving || !space.visits;
+        document.getElementById("ex-hide-label").textContent = tr("不要把我列進最近來過的人");
+        document.getElementById("ex-hide-help").textContent = visits.hidden
+            ? tr("你不會出現在任何空間的名單裡。")
+            : tr("勾選後會刪掉你在所有空間的到訪紀錄。");
+        document.getElementById("ex-status").textContent = doorCard.status || "";
+    }
+
     window.ExploreRooms = Object.freeze({
         setSpace,
         clear,
@@ -1899,6 +2302,7 @@
         closePanel,
         closeBoard,
         closeJukebox,
+        closeDoorCard,
         isCapturingInput,
         objectAtCell,
         // 冒煙測試與除錯用：模擬點地圖上的一格
@@ -1906,6 +2310,7 @@
         seatAt: (x, y) => Boolean(seatAt(Number(x), Number(y))),
         boardAt: (x, y) => Boolean(boardAt(Number(x), Number(y))),
         jukeboxAt: (x, y) => Boolean(jukeboxAt(Number(x), Number(y))),
+        doorPlateAt: (x, y) => doorPlateAt(Number(x), Number(y)),
         snapshot: () => ({
             guildId: space.guildId,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
@@ -1927,6 +2332,14 @@
             jukebox: {
                 open: jukebox.open,
                 song: jukebox.song ? { ...jukebox.song } : null,
+            },
+            door: {
+                open: doorCard.open,
+                tiles: doorCard.tiles,
+                loading: doorCard.loading,
+                saving: doorCard.saving,
+                server: space.server ? { ...space.server } : null,
+                visits: space.visits ? { ...space.visits, members: space.visits.members.map((m) => ({ ...m })) } : null,
             },
         }),
     });
