@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "伺服器空間的家具目錄。後端用 id 與佔地（fw×fh）驗證擺放，遊戲用其餘欄位畫圖。sx/sy/w/h 以 48px 圖塊為單位，指向 img/tilesets 裡的圖；佔地置中對齊圖的底部。名稱是 zh-TW 原文，翻譯在 i18n/*.json。seat: true 的家具，佔地最下排的每一格都可以坐一個人。board: true 是留言簿，點開看這個空間的留言。layers 是疊在底圖上的圖塊（各 48px），dx/dy 以像素為單位、相對於底圖左上角。unlock 是空間要累積幾小時（大家在空間裡活動的時間加總）才能擺放，沒寫就是一開始就能擺；後端擺放時會檢查。",
+  "_comment": "伺服器空間的家具目錄。後端用 id 與佔地（fw×fh）驗證擺放，遊戲用其餘欄位畫圖。sx/sy/w/h 以 48px 圖塊為單位，指向 img/tilesets 裡的圖；佔地置中對齊圖的底部。名稱是 zh-TW 原文，翻譯在 i18n/*.json。seat: true 的家具，佔地最下排的每一格都可以坐一個人。board: true 是留言簿，點開看這個空間的留言。layers 是疊在底圖上的圖塊（各 48px），dx/dy 以像素為單位、相對於底圖左上角。unlock 是空間要累積幾小時（大家在空間裡活動的時間加總）才能擺放，沒寫就是一開始就能擺；後端擺放時會檢查。music: true 是自動風琴：Yee 在這個伺服器的語音頻道播放音樂時跟著演奏，上方顯示曲名。",
   "categories": [
     { "id": "furniture", "name": "家具" },
     { "id": "decor", "name": "擺飾" }
@@ -22,6 +22,7 @@
     { "id": "cushion_stool", "name": "軟墊凳", "category": "furniture", "sheet": "Inside_B", "sx": 1, "sy": 15, "w": 1, "h": 1, "fw": 1, "fh": 1, "seat": true },
     { "id": "bench", "name": "小板凳", "category": "furniture", "sheet": "Inside_B", "sx": 2, "sy": 15, "w": 1, "h": 1, "fw": 1, "fh": 1, "seat": true },
     { "id": "piano", "name": "鋼琴", "category": "furniture", "sheet": "Inside_B", "sx": 13, "sy": 9, "w": 3, "h": 2, "fw": 3, "fh": 1 },
+    { "id": "orchestrion", "name": "自動風琴", "category": "furniture", "sheet": "Inside_B", "sx": 13, "sy": 11, "w": 3, "h": 2, "fw": 3, "fh": 1, "music": true },
     { "id": "fireplace", "name": "壁爐", "category": "furniture", "sheet": "Inside_B", "sx": 13, "sy": 7, "w": 3, "h": 2, "fw": 3, "fh": 1 },
     { "id": "stove", "name": "暖爐", "category": "furniture", "sheet": "Inside_B", "sx": 12, "sy": 7, "w": 1, "h": 2, "fw": 1, "fh": 1 },
     { "id": "grandfather_clock", "name": "落地鐘", "category": "furniture", "sheet": "Inside_B", "sx": 5, "sy": 14, "w": 1, "h": 2, "fw": 1, "fh": 1 },
