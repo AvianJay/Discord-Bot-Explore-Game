@@ -132,6 +132,7 @@
 
     // State
     let discordSdk = null;
+    let discordSdkModule = null;
     let auth = null; // legacy oauth response
     let exploreAuthToken = null;
     let socket = null;
@@ -391,6 +392,7 @@
             const module = await import('../libs/embedded-app-sdk/index.mjs');
             const { DiscordSDK } = module;
             discordSdk = new DiscordSDK(clientId);
+            discordSdkModule = module;
             await discordSdk.ready();
             console.log("Discord SDK Ready");
             markLogin("login_sdk");
@@ -415,6 +417,7 @@
             markLogin("login_exchange");
             await discordSdk.commands.authenticate({ access_token: auth.token });
             markLogin("login_rpc");
+            setupLayoutSupport();
 
             HintBar.show("正在取得身份資訊...");
             const tokenRes = await fetch(`/api/explore/auth/discord-token`, {
@@ -505,6 +508,49 @@
         const locationName = getCurrentMapPresenceName();
         const details = mapId === MAP_WAIT ? "正在進入 Explore" : `在 ${locationName}`;
         setActivity(details, locationName, "lobby", "全域空間");
+    }
+
+    // --- 行動端與版面模式 ---
+    // 注意：這一段沒有實機可測，只在模擬的 SDK 上跑過。全部包在 try/catch 裡，
+    // 失敗時只是維持原本的行為，不會影響登入流程。
+    const PIP_BODY_CLASS = 'explore-pip';
+
+    function setupLayoutSupport() {
+        try {
+            const common = discordSdkModule && discordSdkModule.Common;
+            if (!discordSdk || !common) return;
+
+            // 子母畫面時收起左下角按鈕列，只留遊戲畫面（樣式在 css/game.css）
+            const layoutModes = common.LayoutModeTypeObject;
+            const events = discordSdkModule.Events || {};
+            if (layoutModes && typeof discordSdk.subscribe === 'function') {
+                Promise.resolve()
+                    .then(() => discordSdk.subscribe(
+                        events.ACTIVITY_LAYOUT_MODE_UPDATE || 'ACTIVITY_LAYOUT_MODE_UPDATE',
+                        (update) => {
+                            const isPip = !!update && update.layout_mode === layoutModes.PIP;
+                            document.body.classList.toggle(PIP_BODY_CLASS, isPip);
+                        }
+                    ))
+                    .catch(e => console.warn("Layout mode updates unavailable", e));
+            }
+
+            // 遊戲畫面是固定的橫向 16:9，手機上鎖成橫向
+            const lockStates = common.OrientationLockStateTypeObject;
+            const commands = discordSdk.commands;
+            if (discordSdk.platform === 'mobile' && lockStates
+                && commands && typeof commands.setOrientationLockState === 'function') {
+                Promise.resolve()
+                    .then(() => commands.setOrientationLockState({
+                        lock_state: lockStates.LANDSCAPE,
+                        picture_in_picture_lock_state: lockStates.LANDSCAPE,
+                        grid_lock_state: lockStates.UNLOCKED,
+                    }))
+                    .catch(e => console.warn("Orientation lock unavailable", e));
+            }
+        } catch (e) {
+            console.warn("Layout support setup failed", e);
+        }
     }
 
     function getClientPlatform() {
@@ -929,7 +975,9 @@
         for (const id of slots) {
             const shell = document.getElementById(id);
             if (!shell || shell.style.display === 'none') continue;
-            shell.style.bottom = bottom + 'px';
+            // 安全區變數定義在 css/game.css；沒有安全區的環境會是 0
+            shell.style.left = 'calc(14px + var(--explore-sail, 0px))';
+            shell.style.bottom = `calc(${bottom}px + var(--explore-saib, 0px))`;
             bottom += 52 + 10; // 按鈕高 + 間距
         }
     }
