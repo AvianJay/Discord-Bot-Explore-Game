@@ -250,6 +250,17 @@
         }
     }
 
+    /** 吉祥物（ExploreMascot.js）；那個 plugin 沒載入時什麼都不做 */
+    function mascotHook(name, ...args) {
+        const mascot = window.ExploreMascot;
+        if (!mascot || typeof mascot[name] !== "function") return;
+        try {
+            mascot[name](...args);
+        } catch (error) {
+            console.error(`[ExploreMascot] ${name} failed`, error);
+        }
+    }
+
     /** 等待使用者點擊或按鍵後執行回呼 */
     function awaitUserInput(callback) {
         _pendingInputCallback = callback;
@@ -991,7 +1002,13 @@
         socket.on('note_posted', (data) => roomsHook('onNotePosted', data));
         socket.on('note_removed', (data) => roomsHook('onNoteRemoved', data));
         socket.on('note_error', (data) => roomsHook('onNoteError', data));
-        socket.on('space_growth', (data) => roomsHook('onSpaceGrowth', data));
+        socket.on('space_growth', (data) => {
+            roomsHook('onSpaceGrowth', data);
+            mascotHook('onGrowth', data);
+        });
+        socket.on('mascot_petted', (data) => mascotHook('onPetted', data));
+        socket.on('mascot_state', (data) => mascotHook('onState', data));
+        socket.on('mascot_error', (data) => mascotHook('onError', data));
         socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
         socket.on('space_voice', (data) => roomsHook('onSpaceVoice', data));
 
@@ -1765,6 +1782,7 @@
         currentGuildIcon = null;
         pendingSpaceTiles = null;
         roomsHook('clear');
+        mascotHook('clear');
 
         if ($gamePlayer) {
             $gamePlayer.reserveTransfer(MAP_WORLD, 8, 6, 2, 0);
@@ -2076,6 +2094,7 @@
     function fetchMapData() {
         // 上一個空間的家具先收起來，新空間的資料回來後再交給 ExploreRooms
         roomsHook('clear');
+        mascotHook('clear');
         if (isWorldMap) {
             refreshActivityForCurrentMap();
             canEditCurrentSpace = false;
@@ -2124,6 +2143,7 @@
                 // 地圖已經載入就立刻套用，否則等 onMapLoaded
                 applySpaceTiles();
                 roomsHook('setSpace', requestedGuildId, data, myUserId);
+                mascotHook('setSpace', requestedGuildId, data, myUserId);
             })
             .catch(e => console.error("Failed to fetch space tiles", e));
     }
@@ -3667,7 +3687,7 @@
     // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
     const BRIDGE_SOCKET_EVENTS = new Set([
         'object_place', 'object_move', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave', 'note_post', 'note_remove',
-        'status_set',
+        'status_set', 'mascot_pet', 'mascot_settings',
     ]);
 
     // The token remains private; other plugins only receive a request capability.

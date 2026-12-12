@@ -3119,6 +3119,7 @@
         closeDoorCard,
         closeVoiceCard,
         isCapturingInput,
+        isModalOpen,
         isSeated,
         objectAtCell,
         // 冒煙測試與除錯用：模擬點地圖上的一格
