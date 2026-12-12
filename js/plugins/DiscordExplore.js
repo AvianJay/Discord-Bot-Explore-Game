@@ -226,6 +226,17 @@
         }
     }
 
+    /** 狀態文字（ExploreStatus.js）；那個 plugin 沒載入時什麼都不做 */
+    function statusHook(name, ...args) {
+        const status = window.ExploreStatus;
+        if (!status || typeof status[name] !== "function") return;
+        try {
+            status[name](...args);
+        } catch (error) {
+            console.error(`[ExploreStatus] ${name} failed`, error);
+        }
+    }
+
     /** 等待使用者點擊或按鍵後執行回呼 */
     function awaitUserInput(callback) {
         _pendingInputCallback = callback;
@@ -828,6 +839,7 @@
             if (data.level != null) myLevel = Number(data.level);
             if (data.skin_id != null) applySkinToSelf(data.skin_id);
             roomsHook('onJoined');
+            statusHook('onJoined', data);
         });
 
         socket.on('room_state', (data) => {
@@ -836,11 +848,13 @@
             const players = Array.isArray(data.players) ? data.players : [];
             replaceRemotePlayerStates(players);
             syncVisiblePlayersFromState();
+            statusHook('onRoomState', data);
         });
 
         socket.on('user_joined', (data) => {
             if (!data || String(data.guild_id) !== String(currentGuildId)) return;
             console.log("User joined:", data);
+            statusHook('onUserJoined', data);
             const player = upsertRemotePlayerState(data);
             if (!onlinePlayersVisible || !player) return;
             if (isRemotePlayerOnCurrentMap(player)) {
@@ -857,7 +871,14 @@
             if (uid != null) {
                 removeRemotePlayerState(uid);
                 removePlayer(String(uid));
+                statusHook('onUserLeft', data);
             }
+        });
+
+        // 狀態文字（ExploreStatus.js）
+        socket.on('user_status', (data) => {
+            if (!data || String(data.guild_id) !== String(currentGuildId)) return;
+            statusHook('onStatus', data);
         });
 
         socket.on('user_moved', (data) => {
@@ -1369,6 +1390,8 @@
             btn.onclick = () => sendEmote(emote.balloon);
             emoteRow.appendChild(btn);
         }
+        // 狀態文字的選擇列放在表情下面（ExploreStatus.js）
+        statusHook('onChatPanel', emoteRow);
     }
 
     function _shouldShowChatLauncher() {
@@ -2486,6 +2509,7 @@
             character._moveSpeed = 4;
             character._isBusy = false;
             character._exploreSeat = user.seat ? { ...user.seat } : null;
+            character._exploreUserId = userId; // 頭上的狀態文字（ExploreStatus.js）用來找人
             entry = otherPlayers[userId] = { character, sprite: null, skin_id: skinId, name: displayName, uniqueId };
             attachSpriteForUserId(userId);
         } else {
@@ -3621,6 +3645,7 @@
     // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
     const BRIDGE_SOCKET_EVENTS = new Set([
         'object_place', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave', 'note_post', 'note_remove',
+        'status_set',
     ]);
 
     // The token remains private; other plugins only receive a request capability.
