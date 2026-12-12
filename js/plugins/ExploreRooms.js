@@ -44,7 +44,7 @@
  *
  * 表情符號掛畫：目錄裡 emoji: true、wall: true 的物件。佈置面板選它時，先從這個伺服器
  * 所有人都能用的自訂表情符號裡挑一個，再點牆面掛上去。只能掛在看得到的牆面上
- * （牆壁側面的圖塊、上面沒有其他圖塊、正下方是走得到的地板），畫在角色下面。
+ * （牆壁側面的圖塊、上面沒有其他圖塊、正下方是房間裡面），畫在角色下面。
  * 表情符號的圖走後端的代理路由；表情符號被刪掉後畫框還在，裡面改畫問號。
  * 面向掛畫按確定鍵或點它，提示列會顯示表情符號的名字。
  */
@@ -346,12 +346,15 @@
     /** 點的那一格當作佔地底排的中間。 */
     const anchorForTap = (item, tx, ty) => ({ x: tx - Math.floor((item.fw - 1) / 2), y: ty - (item.fh - 1) });
 
-    /** 看得到的牆面：牆壁側面的圖塊、上面沒有窗戶之類的圖塊、正下方是走得到的地板（排除房間外側的牆）。 */
+    /**
+     * 看得到的牆面：牆壁側面的圖塊、上面沒有窗戶或高櫃之類的圖塊、正下方是房間裡面
+     * （不是另一面牆，也不是地圖外，所以房間外側的牆不算）。正下方有地圖本身的櫃子也可以掛。
+     */
     function isWallFace(x, y) {
         if (!$gameMap.isValid(x, y) || !$gameMap.isValid(x, y + 1)) return false;
         if (![0, 1].some((z) => Tilemap.isWallSideTile($gameMap.tileId(x, y, z)))) return false;
         if ($gameMap.tileId(x, y, 2) || $gameMap.tileId(x, y, 3)) return false;
-        return [2, 4, 6, 8].some((d) => $gameMap.isPassable(x, y + 1, d));
+        return ![0, 1].some((z) => Tilemap.isWallTile($gameMap.tileId(x, y + 1, z)));
     }
 
     function placementProblem(item, x, y) {
