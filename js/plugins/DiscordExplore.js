@@ -215,7 +215,9 @@
 
     /** 目前地圖是否在忽略清單中（不同步、不加入房間） */
     function isIgnoredMap() {
-        return $gameMap && IGNORED_MAPS.includes($gameMap.mapId());
+        // 引擎還在開機（沒有地圖）時也算：Socket 可能比第一張地圖更早連上
+        const mapId = getCurrentMapId();
+        return mapId == null || IGNORED_MAPS.includes(mapId);
     }
 
     function getCurrentMapId() {
@@ -348,9 +350,153 @@
     const ALLOWED_SAVE_VARIABLE_IDS = normalizeSavableIdList(SAVABLE_VARIABLE_IDS);
 
     // --- Discord SDK Setup ---
-    async function initDiscordSDK(switchId) {
-        HintBar.show("正在初始化...");
+    // 登入在 plugin 載入時就開始（startLogin），與引擎開機同時進行；等待室的事件只負責等結果。
+    // startLogin / runLogin 執行時遊戲物件還不存在，這一段不能碰 $gameSwitches 之類的東西。
+    const OAUTH_SCOPES = ["identify", "guilds", "rpc.activities.write"];
+    let loginResult = null;  // Promise<{ session } | { error }>，不會 reject
+    let loginHintText = "";
 
+    function loginHint(message) {
+        loginHintText = message;
+        // HintBar 比這個 plugin 晚載入，太早的提示先記著，等待室開始時再補上
+        if (typeof HintBar !== "undefined" && HintBar) HintBar.show(message);
+    }
+
+    /** Activity 的網址固定是 <application_id>.discordsays.com，不必再問伺服器 */
+    function clientIdFromHostname() {
+        const match = /^(\d{15,22})\.discordsays\.com$/.exec(window.location.hostname);
+        return match ? match[1] : null;
+    }
+
+    async function resolveClientId() {
+        const fromHostname = clientIdFromHostname();
+        if (fromHostname) return fromHostname;
+        const statusRes = await fetch('/api/status');
+        const statusData = await statusRes.json();
+        markLogin("login_status");
+        return statusData.id;
+    }
+
+    async function postJson(path, body) {
+        const res = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const error = new Error(data.error || `Request failed (${res.status})`);
+            error.status = res.status;
+            throw error;
+        }
+        return data;
+    }
+
+    /**
+     * 用 OAuth code 或手上的 Discord token 換一個 Explore 登入階段（一次往返）。
+     * 回傳 { auth_token, discord_token?, user?, save?, quests? }；失敗時丟出帶 status 的錯誤。
+     */
+    async function openExploreSession(credentials) {
+        try {
+            const session = await postJson('/api/explore/auth/session', credentials);
+            if (!session.auth_token) throw new Error("登入回應缺少 auth_token");
+            return session;
+        } catch (e) {
+            if (e.status !== 404 && e.status !== 405) throw e;
+        }
+
+        // 後端還沒有合併的登入端點（前端比後端先更新）：改走原本的兩個步驟
+        let discordToken = credentials.discord_token;
+        if (!discordToken) {
+            discordToken = (await postJson('/api/explore/authenticate', { code: credentials.code })).token;
+            markLogin("login_exchange");
+            if (!discordToken) {
+                const error = new Error("無法取得 Discord token");
+                error.status = 401;
+                throw error;
+            }
+        }
+        const legacy = await postJson('/api/explore/auth/discord-token', { discord_token: discordToken });
+        if (!legacy.auth_token) throw new Error("登入回應缺少 auth_token");
+        return {
+            auth_token: legacy.auth_token,
+            discord_token: credentials.code ? discordToken : undefined,
+        };
+    }
+
+    async function authorizeWithDiscord() {
+        const { code } = await discordSdk.commands.authorize({
+            client_id: clientId,
+            response_type: "code",
+            state: "",
+            prompt: "none",
+            scope: OAUTH_SCOPES,
+        });
+        return code;
+    }
+
+    async function runLogin() {
+        // 每一步完成時記一個時間點（ExploreTelemetry），登入完成後一起回報
+        markLogin("login_start");
+        loginHint("正在連線至 Discord...");
+        const [resolvedClientId, module] = await Promise.all([
+            resolveClientId(),
+            import('../libs/embedded-app-sdk/index.mjs'),
+        ]);
+        clientId = resolvedClientId;
+        discordSdk = new module.DiscordSDK(clientId);
+        discordSdkModule = module;
+        await discordSdk.ready();
+        console.log("Discord SDK Ready");
+        markLogin("login_sdk");
+
+        loginHint("正在登入...");
+        const code = await authorizeWithDiscord();
+        markLogin("login_code");
+        const session = await openExploreSession({ code });
+        markLogin("login_token");
+        auth = { token: session.discord_token };
+        exploreAuthToken = session.auth_token;
+        if (session.user && session.user.name) myName = session.user.name;
+        console.log("Explore auth_token ready");
+
+        // Discord 用戶端的驗證與我們自己的 Socket 連線互不相依，同時進行
+        loginHint("正在連線至伺服器...");
+        connectSocket();
+        await discordSdk.commands.authenticate({ access_token: auth.token });
+        markLogin("login_rpc");
+        setupLayoutSupport();
+        return session;
+    }
+
+    function startLogin() {
+        if (loginResult || detectDevMode()) return;
+        const urlParams = new URLSearchParams(window.location.search);
+        if (!urlParams.get('instance_id')) return; // 不是從 Discord 開啟；initDiscordSDK 會顯示提示
+
+        const guildIdParam = urlParams.get('guild_id');
+        if (guildIdParam) {
+            currentGuildId = guildIdParam;
+            isWorldMap = false;
+            console.log("Guild ID from query param:", currentGuildId);
+        } else {
+            isWorldMap = true;
+            currentGuildId = 'world';
+            console.log("No Guild ID provided, loading World Map");
+        }
+
+        // 一定要接住錯誤：RMMZ 會把沒人處理的 Promise 錯誤當成當機畫面
+        loginResult = runLogin().then(
+            session => ({ session }),
+            error => {
+                console.error("Failed to initialize Discord SDK", error);
+                return { error };
+            }
+        );
+    }
+
+    /** 等待室事件呼叫：等登入完成，套用需要遊戲物件的部分，再開啟開關讓事件繼續 */
+    async function initDiscordSDK(switchId) {
         // --- 開發模式：略過 Discord SDK ---
         if (detectDevMode()) {
             myUserId = "dev_user";
@@ -362,105 +508,39 @@
             return;
         }
 
-        // --- 階段 1：初始化 Discord SDK 並認證 ---
+        startLogin();
+        if (!loginResult) {
+            HintBar.show("缺少 instance_id，無法啟動");
+            console.warn("No instance_id query param provided");
+            return;
+        }
+        HintBar.show(loginHintText || "正在初始化...");
+
+        const { session, error } = await loginResult;
+        if (error) {
+            HintBar.show("初始化失敗: " + (error.message || error));
+            return;
+        }
+
         try {
-            const urlParams = new URLSearchParams(window.location.search);
-            const instanceParam = urlParams.get('instance_id');
-            if (!instanceParam) {
-                HintBar.show("缺少 instance_id，無法啟動");
-                console.warn("No instance_id query param provided");
-                return;
-            }
-
-            const guildIdParam = urlParams.get('guild_id');            if (guildIdParam) {
-                currentGuildId = guildIdParam;
-                isWorldMap = false;
-                console.log("Guild ID from query param:", currentGuildId);
-            } else {
-                isWorldMap = true;
-                currentGuildId = 'world';
-                console.log("No Guild ID provided, loading World Map");
-            }
-
-            // 每一步完成時記一個時間點（ExploreTelemetry），Socket 連上後一起回報
-            markLogin("login_start");
-            HintBar.show("正在取得用戶端資訊...");
-            const statusRes = await fetch('/api/status');
-            const statusData = await statusRes.json();
-            clientId = statusData.id;
-            console.log("Client ID fetched:", clientId);
-            markLogin("login_status");
-
-            HintBar.show("正在連線至 Discord...");
-            const module = await import('../libs/embedded-app-sdk/index.mjs');
-            const { DiscordSDK } = module;
-            discordSdk = new DiscordSDK(clientId);
-            discordSdkModule = module;
-            await discordSdk.ready();
-            console.log("Discord SDK Ready");
-            markLogin("login_sdk");
-
-            HintBar.show("正在登入...");
-            const { code } = await discordSdk.commands.authorize({
-                client_id: clientId,
-                response_type: "code",
-                state: "",
-                prompt: "none",
-                scope: ["identify", "guilds", "rpc.activities.write"],
-            });
-            markLogin("login_code");
-
-            const response = await fetch(`/api/explore/authenticate`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ code }),
-            });
-            auth = await response.json();
-            console.log("Authenticated with backend (discord token)", auth);
-            markLogin("login_exchange");
-            await discordSdk.commands.authenticate({ access_token: auth.token });
-            markLogin("login_rpc");
-            setupLayoutSupport();
-
-            HintBar.show("正在取得身份資訊...");
-            const tokenRes = await fetch(`/api/explore/auth/discord-token`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ discord_token: auth.token }),
-            });
-            const tokenData = await tokenRes.json();
-            if (!tokenRes.ok || !tokenData.auth_token) {
-                HintBar.show("認證失敗");
-                console.error("Failed to get explore auth_token", tokenData);
-                return;
-            }
-            exploreAuthToken = tokenData.auth_token;
-            console.log("Explore auth_token ready");
-            markLogin("login_token");
-
-            loadStoryFlags();
+            loadStoryFlags(session);
             ensureMusicStatePolling();
             fetchMusicState();
-
-            try {
-                const meRes = await fetch('/api/explore/me', {
-                    headers: { "Authorization": `Bearer ${exploreAuthToken}` }
-                });
-                const me = await meRes.json();
-                if (meRes.ok) myName = me.name;
-            } catch (e) {
-                console.warn("Failed to fetch /api/explore/me", e);
+            // 在這裡登記而不是在連上 Socket 時：Socket 可能比 ExploreTelemetry 這個 plugin 更早就緒
+            if (window.ExploreTelemetry) window.ExploreTelemetry.onReady(sendBootTelemetry);
+            if (!myName) {
+                // 舊版後端的登入回應沒有個人資料
+                authenticatedRequest('/api/explore/me')
+                    .then(me => { myName = me.name; })
+                    .catch(e => console.warn("Failed to fetch /api/explore/me", e));
             }
-
-            HintBar.show("正在連線至伺服器...");
-            connectSocket();
 
             // 初始化完成，設定開關讓事件繼續流程
             HintBar.show("準備完成");
             if (switchId) $gameSwitches.setValue(switchId, true);
-
+            sendLoginTelemetry();
         } catch (e) {
-            console.error("Failed to initialize Discord SDK", e);
+            console.error("Failed to finish Explore initialization", e);
             HintBar.show("初始化失敗: " + (e.message || e));
         }
     }
@@ -568,18 +648,29 @@
     }
 
     // 開機時間量測（見 ExploreTelemetry.js）
-    function markLogin(name) {
+    // 登入在 plugin 載入時就開始，比 ExploreTelemetry 這個 plugin 早，先記下時間，之後再補進去。
+    const pendingLoginMarks = [];
+    function flushLoginMarks() {
         const telemetry = window.ExploreTelemetry;
-        if (telemetry && typeof telemetry.markLogin === "function") telemetry.markLogin(name);
+        if (!telemetry || typeof telemetry.markLogin !== "function") return null;
+        for (const [name, at] of pendingLoginMarks.splice(0)) telemetry.markLogin(name, at);
+        return telemetry;
+    }
+    function markLogin(name) {
+        pendingLoginMarks.push([name, performance.now()]);
+        flushLoginMarks();
     }
 
-    // 登入各步驟：Socket 第一次連上就回報，不等玩家離開等待室，
+    // 登入各步驟：登入完成（開關 1 開啟）而且 Socket 連上後回報，不等玩家離開等待室，
     // 這樣在等待室就關掉的人也會被算到。每次啟動只回報一次。
+    // Socket 和 Discord 用戶端的驗證同時進行，所以要等登入完成，才量得到最後一步。
     let loginTelemetrySent = false;
     function sendLoginTelemetry() {
-        const telemetry = window.ExploreTelemetry;
+        const telemetry = flushLoginMarks();
         if (loginTelemetrySent || !telemetry || !socket || !socket.connected) return;
-        socket.emit('telemetry_login', { marks: telemetry.snapshot() });
+        const marks = telemetry.snapshot();
+        if (marks.auth == null) return;
+        socket.emit('telemetry_login', { marks });
         loginTelemetrySent = true;
     }
 
@@ -601,44 +692,24 @@
     let socketReauthTimer = null;
     let exploreAuthRefreshPromise = null;
 
-    async function requestExploreAuthToken(discordToken) {
-        const res = await fetch(`/api/explore/auth/discord-token`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ discord_token: discordToken }),
-        });
-        const data = await res.json().catch(() => ({}));
-        return res.ok && data.auth_token ? data.auth_token : null;
-    }
-
     function refreshExploreAuthToken() {
         if (isDevMode || !auth || !auth.token) return Promise.resolve(false);
         if (!exploreAuthRefreshPromise) {
             exploreAuthRefreshPromise = (async () => {
                 try {
-                    let token = await requestExploreAuthToken(auth.token);
-                    if (!token && discordSdk) {
-                        // Discord token 也失效時才重新授權（prompt: none 不會跳出視窗）
-                        const { code } = await discordSdk.commands.authorize({
-                            client_id: clientId,
-                            response_type: "code",
-                            state: "",
-                            prompt: "none",
-                            scope: ["identify", "guilds", "rpc.activities.write"],
-                        });
-                        const response = await fetch(`/api/explore/authenticate`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ code }),
-                        });
-                        const renewed = await response.json().catch(() => ({}));
-                        if (response.ok && renewed.token) {
-                            auth = renewed;
-                            token = await requestExploreAuthToken(auth.token);
-                        }
+                    let session = null;
+                    try {
+                        session = await openExploreSession({ discord_token: auth.token });
+                    } catch (e) {
+                        // 401 代表 Discord token 也失效了；其他錯誤（例如 bot 還沒起來）就等下次重試
+                        if (e.status !== 401 || !discordSdk) throw e;
                     }
-                    if (!token) return false;
-                    exploreAuthToken = token;
+                    if (!session) {
+                        // 重新授權（prompt: none 不會跳出視窗）
+                        session = await openExploreSession({ code: await authorizeWithDiscord() });
+                        if (session.discord_token) auth = { token: session.discord_token };
+                    }
+                    exploreAuthToken = session.auth_token;
                     return true;
                 } catch (e) {
                     console.warn("Explore re-authentication failed", e);
@@ -657,7 +728,8 @@
             showHint("與伺服器的連線中斷，請重新開啟活動", 0);
             return;
         }
-        const delay = SOCKET_REAUTH_DELAYS_MS[socketAuthRetryCount++];
+        // 加上隨機偏移：bot 重啟後所有開著的活動會同時重連，錯開才不會一起塞住伺服器
+        const delay = SOCKET_REAUTH_DELAYS_MS[socketAuthRetryCount++] * (0.5 + Math.random());
         socketReauthTimer = setTimeout(async () => {
             socketReauthTimer = null;
             const refreshed = await refreshExploreAuthToken();
@@ -702,8 +774,6 @@
             console.warn("Socket connection denied:", error && error.message);
             scheduleSocketReauth();
         });
-
-        if (window.ExploreTelemetry) window.ExploreTelemetry.onReady(sendBootTelemetry);
 
         socket.on('joined', (data) => {
             myUserId = data.user_id;
@@ -773,12 +843,19 @@
 
         socket.on('error', (data) => {
             console.error("Socket error:", data);
+            if (!data) return;
             if (data.message === 'Membership required') {
                 handleMembershipRequired(data);
-                currentGuildId = 'world';
-                isWorldMap = true;
-                decideMapToLoad();
+            } else if (data.message === 'Forbidden' || data.message === 'Server not enabled') {
+                // 進不去的空間不要讓玩家留在一張空地圖上
+                if (isWorldMap) return;
+                showHint("無法進入這個伺服器的空間，已回到探索大廳");
+            } else {
+                return;
             }
+            currentGuildId = 'world';
+            isWorldMap = true;
+            decideMapToLoad();
         });
 
         socket.on('level_up', (data) => {
@@ -1642,30 +1719,39 @@
         };
     }
 
-    async function loadStoryFlags() {
+    function applyStoryState(saveData, quests) {
+        rememberStoryPosition(saveData);
+        storyFlagsApplying = true;
+        try {
+            if (saveData && saveData.has_save) {
+                applySavedSwitches(saveData.switches);
+                applySavedVariables(saveData.variables);
+            }
+        } finally {
+            storyFlagsApplying = false;
+        }
+        storyFlagsReady = true;
+
+        // 既有玩家沒有這個旗標：完成過任何村莊任務就代表看過序章
+        const completed = quests && Array.isArray(quests.completed) ? quests.completed : [];
+        if (completed.length > 0 && $gameSwitches && !$gameSwitches.value(STORY_INTRO_DONE_SWITCH)) {
+            $gameSwitches.setValue(STORY_INTRO_DONE_SWITCH, true);
+        }
+    }
+
+    /** session：登入回應。新版後端已經附上存檔與任務狀態，舊版要另外抓。 */
+    async function loadStoryFlags(session) {
         if (isDevMode || !exploreAuthToken) return;
         try {
+            if (session && session.save) {
+                applyStoryState(session.save, session.quests);
+                return;
+            }
             const [saveData, quests] = await Promise.all([
                 authenticatedRequest(SAVE_DATA_API_PATH),
                 authenticatedRequest("/api/explore/quests").catch(() => null),
             ]);
-            rememberStoryPosition(saveData);
-            storyFlagsApplying = true;
-            try {
-                if (saveData.has_save) {
-                    applySavedSwitches(saveData.switches);
-                    applySavedVariables(saveData.variables);
-                }
-            } finally {
-                storyFlagsApplying = false;
-            }
-            storyFlagsReady = true;
-
-            // 既有玩家沒有這個旗標：完成過任何村莊任務就代表看過序章
-            const completed = quests && Array.isArray(quests.completed) ? quests.completed : [];
-            if (completed.length > 0 && $gameSwitches && !$gameSwitches.value(STORY_INTRO_DONE_SWITCH)) {
-                $gameSwitches.setValue(STORY_INTRO_DONE_SWITCH, true);
-            }
+            applyStoryState(saveData, quests);
         } catch (e) {
             console.warn("Failed to load story flags", e);
         }
@@ -1834,7 +1920,8 @@
         }
     }
 
-    function decideMapToLoad() {
+    /** fadeType：0 黑色淡入淡出（預設）、2 不淡出（等待室已經把畫面染白時用） */
+    function decideMapToLoad(fadeType = 0) {
         // In a real implementation, you would map guild_id to a specific MapID in RPG Maker
         // or generate the map dynamically.
         // For this prototype, let's assume:
@@ -1844,9 +1931,9 @@
         const mapId = isWorldMap ? MAP_WORLD : MAP_SPACE;
         if ($gamePlayer) {
             if (isWorldMap) {
-                $gamePlayer.reserveTransfer(mapId, 8, 6, 2, 0);
+                $gamePlayer.reserveTransfer(mapId, 8, 6, 2, fadeType);
             } else {
-                $gamePlayer.reserveTransfer(mapId, 11, 11, 8, 0);
+                $gamePlayer.reserveTransfer(mapId, 11, 11, 8, fadeType);
             }
             $gamePlayer.requestMapReload();
         }
@@ -3009,7 +3096,8 @@
     });
 
     PluginManager.registerCommand(PLUGIN_NAME, "TransferToTarget", function () {
-        decideMapToLoad();
+        // 等待室事件在呼叫前已經把畫面染白，中間不需要再黑一次
+        decideMapToLoad(2);
     });
 
     const _Scene_Map_onMapLoaded = Scene_Map.prototype.onMapLoaded;
@@ -3420,5 +3508,8 @@
         isAuthenticated: () => Boolean(exploreAuthToken),
         isDevMode: () => Boolean(isDevMode),
     });
+
+    // 不等引擎開機，現在就開始登入
+    startLogin();
 
 })();
