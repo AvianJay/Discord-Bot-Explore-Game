@@ -480,6 +480,9 @@
   "{name} 在留言簿留言了": "{name} left a note in the guestbook",
   "留言沒有送出": "Your note wasn't sent",
   "🎵 自動風琴正在演奏：{title}": "🎵 The orchestrion is playing: {title}",
+  "設定沒有存好，等一下再試": "The setting wasn't saved. Please try again later.",
+  "👣 最近來過：{names} 和另外 {count} 人": "👣 Recently here: {names} and {count} more",
+  "👣 最近來過：{names}": "👣 Recently here: {names}",
   "（沒有曲名）": "(Untitled)",
   "選一件家具，再點地圖擺放；右鍵取消選取": "Pick an item, then tap the map to place it. Right-click to deselect",
   "「{name}」要等大家在這裡累積 {hours} 小時才會解鎖": "\"{name}\" unlocks once everyone has spent {hours} hours here",
@@ -517,5 +520,17 @@
   "你和 Yee 在同一個語音頻道，可以用播放器暫停、跳過或推薦歌曲。": "You're in the same voice channel as Yee, so you can pause, skip or add recommended songs from the player.",
   "🎛️ 打開播放器": "🎛️ Open player",
   "加入 Yee 所在的語音頻道，就能一起聽，也能用播放器控制。": "Join Yee's voice channel to listen along and control the music from the player.",
-  "🔗 開啟連結": "🔗 Open link"
+  "🔗 開啟連結": "🔗 Open link",
+  "在這裡": "Here now",
+  "公開空間：其他伺服器的人也能來參觀": "Public space: people from other servers can visit",
+  "成員限定的空間": "Members-only space",
+  "👣 最近 {days} 天來過的人": "👣 Visitors in the last {days} days",
+  "你是來參觀的訪客。最近來過的人只有這個伺服器的成員看得到。": "You're visiting. Only members of this server can see who's been here recently.",
+  "載入中…": "Loading…",
+  "最近還沒有其他成員來過。": "No other members have been here recently.",
+  "還有 {count} 位成員也來過。": "{count} more members also came by.",
+  "另外有 {count} 位其他伺服器的訪客來過。": "{count} visitors from other servers also came by.",
+  "不要把我列進最近來過的人": "Don't list me as a recent visitor",
+  "你不會出現在任何空間的名單裡。": "You won't appear in any space's list.",
+  "勾選後會刪掉你在所有空間的到訪紀錄。": "Checking this deletes your visits in every space."
 }
