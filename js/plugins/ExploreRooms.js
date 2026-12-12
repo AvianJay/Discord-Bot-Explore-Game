@@ -41,6 +41,12 @@
  * 每個人都可以勾選「不要把我列進最近來過的人」，伺服器會刪掉他在所有空間的到訪紀錄；
  * 有開狀態訊息的伺服器，Discord 頻道裡那則訊息也不會顯示他的名字，只算人數。
  * 進入空間時，提示列會帶一句最近來過誰，讓沒人在線時房間也不是空的。
+ *
+ * 表情符號掛畫：目錄裡 emoji: true、wall: true 的物件。佈置面板選它時，先從這個伺服器
+ * 所有人都能用的自訂表情符號裡挑一個，再點牆面掛上去。只能掛在看得到的牆面上
+ * （牆壁側面的圖塊、上面沒有其他圖塊、正下方是走得到的地板），畫在角色下面。
+ * 表情符號的圖走後端的代理路由；表情符號被刪掉後畫框還在，裡面改畫問號。
+ * 面向掛畫按確定鍵或點它，提示列會顯示表情符號的名字。
  */
 
 (() => {
@@ -73,6 +79,9 @@
         not_found: N_("這個物件已經不在了"),
         not_owner: N_("只能收回自己放的物件"),
         locked: N_("這件家具還沒解鎖"),
+        not_wall: N_("掛畫只能掛在牆面上"),
+        unknown_emoji: N_("找不到這個表情符號，可能已經被刪掉了"),
+        no_emoji: N_("先選一個表情符號"),
     };
 
     const SEAT_MESSAGES = {
@@ -198,14 +207,15 @@
     function normalizeCatalog(raw) {
         const items = new Map();
         for (const entry of (raw && raw.items) || []) {
-            if (!entry || !entry.id || !entry.sheet) continue;
+            // 掛畫（emoji）沒有圖塊，畫框由遊戲自己畫
+            if (!entry || !entry.id || (!entry.sheet && !entry.emoji)) continue;
             const w = Math.max(1, Number(entry.w) || 1);
             const h = Math.max(1, Number(entry.h) || 1);
             items.set(String(entry.id), {
                 id: String(entry.id),
                 name: String(entry.name || entry.id),
                 category: String(entry.category || ""),
-                sheet: String(entry.sheet),
+                sheet: entry.sheet ? String(entry.sheet) : null,
                 sx: Number(entry.sx) || 0,
                 sy: Number(entry.sy) || 0,
                 w,
@@ -215,6 +225,8 @@
                 seat: Boolean(entry.seat),
                 board: Boolean(entry.board),
                 music: Boolean(entry.music),
+                wall: Boolean(entry.wall),
+                emoji: Boolean(entry.emoji),
                 layers: normalizeLayers(entry.layers),
                 unlock: Math.max(0, Number(entry.unlock) || 0), // 小時；0 = 一開始就能擺
             });
@@ -324,7 +336,24 @@
     /** 點的那一格當作佔地底排的中間。 */
     const anchorForTap = (item, tx, ty) => ({ x: tx - Math.floor((item.fw - 1) / 2), y: ty - (item.fh - 1) });
 
+    /** 看得到的牆面：牆壁側面的圖塊、上面沒有窗戶之類的圖塊、正下方是走得到的地板（排除房間外側的牆）。 */
+    function isWallFace(x, y) {
+        if (!$gameMap.isValid(x, y) || !$gameMap.isValid(x, y + 1)) return false;
+        if (![0, 1].some((z) => Tilemap.isWallSideTile($gameMap.tileId(x, y, z)))) return false;
+        if ($gameMap.tileId(x, y, 2) || $gameMap.tileId(x, y, 3)) return false;
+        return [2, 4, 6, 8].some((d) => $gameMap.isPassable(x, y + 1, d));
+    }
+
     function placementProblem(item, x, y) {
+        if (item.wall) {
+            for (const [cx, cy] of footprint(item, x, y)) {
+                if (!$gameMap.isValid(cx, cy)) return "out_of_bounds";
+                if (RESERVED_CELLS.has(`${cx},${cy}`)) return "reserved";
+                if (objectAtCell(cx, cy)) return "occupied";
+                if (!isWallFace(cx, cy)) return "not_wall";
+            }
+            return null;
+        }
         for (const [cx, cy] of footprint(item, x, y)) {
             if (!$gameMap.isValid(cx, cy)) return "out_of_bounds";
             if (RESERVED_CELLS.has(`${cx},${cy}`)) return "reserved";
@@ -344,8 +373,18 @@
             y: Number(object.y),
             variant: Number(object.variant) || 0,
             placed_by: String(object.placed_by || ""),
+            emoji: normalizeEmoji(object.emoji),
         };
     }
+
+    /** 掛畫的表情符號 { id, name }；沒有或格式不對時是 null。 */
+    function normalizeEmoji(emoji) {
+        if (!emoji || !/^\d+$/.test(String(emoji.id || ""))) return null;
+        return { id: String(emoji.id), name: String(emoji.name || "") };
+    }
+
+    const emojiUrl = (guildId, emojiId) =>
+        `/api/explore/icon/emoji/${encodeURIComponent(guildId)}/${encodeURIComponent(emojiId)}`;
 
     const isCurrent = (data) => Boolean(data && space.guildId && String(data.guild_id) === space.guildId);
 
@@ -1057,8 +1096,14 @@
             hint(tr(MESSAGES.member_limit));
             return;
         }
+        if (item.emoji && !tool.emoji) {
+            hint(tr(MESSAGES.no_emoji));
+            return;
+        }
         // 等伺服器廣播 object_placed 才畫出來，不用處理失敗時的還原
-        emit("object_place", { item_id: item.id, x: anchor.x, y: anchor.y });
+        const payload = { item_id: item.id, x: anchor.x, y: anchor.y };
+        if (item.emoji) payload.emoji_id = tool.emoji.id;
+        emit("object_place", payload);
     }
 
     function selectTool(next) {
@@ -1071,7 +1116,10 @@
         const item = catalog.items.get(tool.itemId);
         if (!item) return null;
         const anchor = anchorForTap(item, $gameMap.canvasToMapX(mouse.x), $gameMap.canvasToMapY(mouse.y));
-        return { x: anchor.x, y: anchor.y, item, problem: placementProblem(item, anchor.x, anchor.y) };
+        return {
+            x: anchor.x, y: anchor.y, item, problem: placementProblem(item, anchor.x, anchor.y),
+            emoji: tool.emoji || null,
+        };
     }
 
     document.addEventListener("pointermove", (event) => {
