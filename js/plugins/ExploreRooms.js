@@ -38,7 +38,8 @@
  * 門牌與最近來過的人：門口右邊的牆上掛著伺服器的圖示與名稱，面向它按確定鍵或點它，
  * 打開門牌卡片，看最近 7 天來過的成員（現在在房間裡的標「在這裡」）。
  * 名單只有伺服器成員看得到；其他伺服器來的訪客只顯示人數。
- * 每個人都可以勾選「不要把我列進最近來過的人」，伺服器會刪掉他在所有空間的到訪紀錄。
+ * 每個人都可以勾選「不要把我列進最近來過的人」，伺服器會刪掉他在所有空間的到訪紀錄；
+ * 有開狀態訊息的伺服器，Discord 頻道裡那則訊息也不會顯示他的名字，只算人數。
  * 進入空間時，提示列會帶一句最近來過誰，讓沒人在線時房間也不是空的。
  */
 
@@ -2282,8 +2283,8 @@
         hide.disabled = doorCard.saving || !space.visits;
         document.getElementById("ex-hide-label").textContent = tr("不要把我列進最近來過的人");
         document.getElementById("ex-hide-help").textContent = visits.hidden
-            ? tr("你不會出現在任何空間的名單裡。")
-            : tr("勾選後會刪掉你在所有空間的到訪紀錄。");
+            ? tr("你不會出現在任何空間的名單裡，Discord 的狀態訊息也只算人數。")
+            : tr("勾選後會刪掉你在所有空間的到訪紀錄，Discord 的狀態訊息也不會顯示你的名字。");
         document.getElementById("ex-status").textContent = doorCard.status || "";
     }
 
