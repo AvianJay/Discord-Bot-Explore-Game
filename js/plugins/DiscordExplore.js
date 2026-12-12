@@ -215,6 +215,17 @@
         }
     }
 
+    /** 把空間資料與事件交給 ExploreRooms（家具）；那個 plugin 沒載入時什麼都不做 */
+    function roomsHook(name, ...args) {
+        const rooms = window.ExploreRooms;
+        if (!rooms || typeof rooms[name] !== "function") return;
+        try {
+            rooms[name](...args);
+        } catch (error) {
+            console.error(`[ExploreRooms] ${name} failed`, error);
+        }
+    }
+
     /** 等待使用者點擊或按鍵後執行回呼 */
     function awaitUserInput(callback) {
         _pendingInputCallback = callback;
@@ -466,6 +477,8 @@
         auth = { token: session.discord_token };
         exploreAuthToken = session.auth_token;
         if (session.user && session.user.name) myName = session.user.name;
+        // 加入房間前就知道自己是誰（家具「是不是我放的」要用）；joined 事件會再給一次同樣的值
+        if (session.user && session.user.id != null) myUserId = String(session.user.id);
         // 語言跟隨 Yee Bot 的設定；字串表在引擎開機期間一併載入
         if (session.user && session.user.locale && window.ExploreI18n) {
             localeReady = window.ExploreI18n.setLocale(session.user.locale).catch(() => null);
@@ -902,6 +915,12 @@
             }
         });
 
+        // 家具（ExploreRooms.js）
+        socket.on('object_placed', (data) => roomsHook('onPlaced', data));
+        socket.on('object_removed', (data) => roomsHook('onRemoved', data));
+        socket.on('space_settings', (data) => roomsHook('onSettings', data));
+        socket.on('decor_error', (data) => roomsHook('onError', data));
+
         // Chat events
         socket.on('chat_message', (data) => {
             if (!data || String(data.guild_id) !== String(currentGuildId)) return;
@@ -1064,7 +1083,7 @@
 
     /** 左下角按鈕 dock:依可見狀態由下往上疊(音樂→聊天→編輯),避免互相重疊或留空 */
     function _layoutLeftDock() {
-        const slots = ['explore-music-shell', 'explore-chat-shell', 'explore-editor-shell'];
+        const slots = ['explore-music-shell', 'explore-chat-shell', 'explore-editor-shell', 'explore-decor-shell'];
         let bottom = 14;
         for (const id of slots) {
             const shell = document.getElementById(id);
@@ -1647,6 +1666,7 @@
         currentGuildName = null;
         currentGuildIcon = null;
         pendingSpaceTiles = null;
+        roomsHook('clear');
 
         if ($gamePlayer) {
             $gamePlayer.reserveTransfer(MAP_WORLD, 8, 6, 2, 0);
@@ -1956,6 +1976,8 @@
     }
 
     function fetchMapData() {
+        // 上一個空間的家具先收起來，新空間的資料回來後再交給 ExploreRooms
+        roomsHook('clear');
         if (isWorldMap) {
             refreshActivityForCurrentMap();
             canEditCurrentSpace = false;
@@ -2003,6 +2025,7 @@
                 pendingSpaceTiles = data.tiles || [];
                 // 地圖已經載入就立刻套用，否則等 onMapLoaded
                 applySpaceTiles();
+                roomsHook('setSpace', requestedGuildId, data, myUserId);
             })
             .catch(e => console.error("Failed to fetch space tiles", e));
     }
@@ -3147,6 +3170,7 @@
         refreshActivityForCurrentMap();
         _updateChatOverlay();
         _updateEditorToolbar();
+        roomsHook('refresh');
     };
 
     // --- Map Editor (admin-only, gated by server can_edit) ---
@@ -3321,6 +3345,7 @@
         document.getElementById('ee-launcher').onclick = () => {
             isEditMode = !isEditMode;
             if (isEditMode) {
+                roomsHook('closePanel'); // 圖塊編輯與家具佈置同時只開一個
                 _switchPaletteTab(paletteTab);
                 showHint(tr("編輯模式:左鍵放置、右鍵吸取"));
             } else {
@@ -3517,11 +3542,25 @@
         return data;
     }
 
+    // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
+    const BRIDGE_SOCKET_EVENTS = new Set(['object_place', 'object_remove', 'decor_settings']);
+
     // The token remains private; other plugins only receive a request capability.
     window.DiscordExploreBridge = Object.freeze({
         request: authenticatedRequest,
         isAuthenticated: () => Boolean(exploreAuthToken),
         isDevMode: () => Boolean(isDevMode),
+        userId: () => (myUserId != null ? String(myUserId) : null),
+        emit: (event, data) => {
+            if (BRIDGE_SOCKET_EVENTS.has(event)) safeEmit(event, data);
+        },
+        hint: (message, duration) => showHint(message, duration),
+        closeEditor: () => {
+            if (!isEditMode) return;
+            isEditMode = false;
+            _updateEditorToolbar();
+        },
+        layoutDock: () => _layoutLeftDock(),
     });
 
     // 不等引擎開機，現在就開始登入
