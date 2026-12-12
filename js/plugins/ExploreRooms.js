@@ -1085,6 +1085,19 @@
     const NOTE_GLYPHS = ["♪", "♫"];
     const NOTE_LIFE = 90; // 一個音符飄多久（影格）
 
+    // 從網址載入的圖（伺服器圖示）。不用 ImageManager.loadBitmapFromUrl：放進它的快取的圖只要載入失敗
+    // （例如代理回 502），下一次換場景時 ImageManager.isReady() 就會丟出 LoadError，跳出「載入失敗」畫面。
+    // 這裡自己記住載過的圖；失敗的圖 isReady() 是 false，畫的人改畫替代圖案。
+    const urlImages = new Map();
+    function loadUrlImage(url) {
+        let bitmap = urlImages.get(url);
+        if (!bitmap) {
+            bitmap = Bitmap.load(url);
+            urlImages.set(url, bitmap);
+        }
+        return bitmap;
+    }
+
     /** 文字太長時從後面截掉、補上省略號，讓寬度不超過 maxWidth。 */
     function fitText(bitmap, text, maxWidth) {
         if (bitmap.measureTextWidth(text) <= maxWidth) return text;
@@ -1251,7 +1264,7 @@
         }
 
         loadIcon(server) {
-            const icon = server && server.iconUrl ? ImageManager.loadBitmapFromUrl(server.iconUrl) : null;
+            const icon = server && server.iconUrl ? loadUrlImage(server.iconUrl) : null;
             this._icon = icon;
             if (icon && !icon.isReady()) {
                 icon.addLoadListener(() => {
