@@ -50,6 +50,11 @@
  * （牆壁側面的圖塊、上面沒有其他圖塊、正下方是房間裡面），畫在角色下面。
  * 表情符號的圖走後端的代理路由；表情符號被刪掉後畫框還在，裡面改畫問號。
  * 面向掛畫按確定鍵或點它，提示列會顯示表情符號的名字。
+ *
+ * 貼圖海報：目錄裡 sticker: true、wall: true 的物件。和掛畫一樣，先從這個伺服器的貼圖裡挑一張
+ * （遊戲畫不出來的 Lottie 貼圖不會列出），再點牆面貼上去；畫成上面兩角貼膠帶的海報，比掛畫大一點。
+ * 圖走後端的代理路由（後端縮小過，動畫貼圖只有第一格）；貼圖被刪掉後海報還在，裡面改畫問號。
+ * 掛畫和海報在程式裡統稱 art：目錄的 art 是 "emoji" 或 "sticker"，物件上對應的欄位是 { id, name }。
  */
 
 (() => {
@@ -83,8 +88,11 @@
         not_owner: N_("只能收回或移動自己放的物件"),
         locked: N_("這件家具還沒解鎖"),
         not_wall: N_("掛畫只能掛在牆面上"),
+        not_wall_poster: N_("海報只能貼在牆面上"),
         unknown_emoji: N_("找不到這個表情符號，可能已經被刪掉了"),
         no_emoji: N_("先選一個表情符號"),
+        unknown_sticker: N_("找不到這張貼圖，可能已經被刪掉了"),
+        no_sticker: N_("先選一張貼圖"),
     };
 
     const SEAT_MESSAGES = {
@@ -153,12 +161,13 @@
 
     // 門牌：掛在門口（11, 11）右邊的牆頂上，從 (12, 11) 往右佔 tiles 格
     const DOOR_PLATE = { x: 12, y: 11, minTiles: 2, maxTiles: 5 };
-    // 掛畫的表情符號選擇（佈置面板裡）：選好之後 tool 會帶著 emoji
-    const emojiPicker = {
+    // 掛畫的表情符號、海報的貼圖選擇（佈置面板裡）：選好之後 tool.art 會帶著 { id, name }
+    const artPicker = {
         open: false,
-        itemId: null, // 選完要擺的家具（掛畫）
-        guildId: null, // list 是哪個空間的
-        list: null, // [{ id, name, animated }]
+        itemId: null, // 選完要擺的家具（掛畫或海報）
+        kind: null, // "emoji" | "sticker"
+        guildId: null, // lists 是哪個空間的
+        lists: null, // { emoji: [{ id, name }], sticker: [{ id, name }] }：一次請求拿到兩種
         loading: false,
         error: false,
     };
@@ -220,8 +229,10 @@
     function normalizeCatalog(raw) {
         const items = new Map();
         for (const entry of (raw && raw.items) || []) {
-            // 掛畫（emoji）沒有圖塊，畫框由遊戲自己畫
-            if (!entry || !entry.id || (!entry.sheet && !entry.emoji)) continue;
+            if (!entry || !entry.id) continue;
+            // 掛畫（emoji）與海報（sticker）沒有圖塊，畫框由遊戲自己畫
+            const art = entry.emoji ? "emoji" : entry.sticker ? "sticker" : null;
+            if (!entry.sheet && !art) continue;
             const w = Math.max(1, Number(entry.w) || 1);
             const h = Math.max(1, Number(entry.h) || 1);
             items.set(String(entry.id), {
@@ -239,7 +250,7 @@
                 board: Boolean(entry.board),
                 music: Boolean(entry.music),
                 wall: Boolean(entry.wall),
-                emoji: Boolean(entry.emoji),
+                art, // "emoji"（掛畫）| "sticker"（貼圖海報）| null
                 layers: normalizeLayers(entry.layers),
                 unlock: Math.max(0, Number(entry.unlock) || 0), // 小時；0 = 一開始就能擺
             });
@@ -394,18 +405,24 @@
             y: Number(object.y),
             variant: Number(object.variant) || 0,
             placed_by: String(object.placed_by || ""),
-            emoji: normalizeEmoji(object.emoji),
+            emoji: normalizeArt(object.emoji),
+            sticker: normalizeArt(object.sticker),
         };
     }
 
-    /** 掛畫的表情符號 { id, name }；沒有或格式不對時是 null。 */
-    function normalizeEmoji(emoji) {
-        if (!emoji || !/^\d+$/.test(String(emoji.id || ""))) return null;
-        return { id: String(emoji.id), name: String(emoji.name || "") };
+    /** 掛畫的表情符號或海報的貼圖 { id, name }；沒有或格式不對時是 null。 */
+    function normalizeArt(art) {
+        if (!art || !/^\d+$/.test(String(art.id || ""))) return null;
+        return { id: String(art.id), name: String(art.name || "") };
     }
 
-    const emojiUrl = (guildId, emojiId) =>
-        `/api/explore/icon/emoji/${encodeURIComponent(guildId)}/${encodeURIComponent(emojiId)}`;
+    /** 物件上掛的圖（看目錄是掛畫還是海報）；不是掛畫或海報時是 null。 */
+    function artOf(object, item = itemOf(object)) {
+        return item && item.art && object ? normalizeArt(object[item.art]) : null;
+    }
+
+    const artUrl = (kind, guildId, artId) =>
+        `/api/explore/icon/${kind}/${encodeURIComponent(guildId)}/${encodeURIComponent(artId)}`;
 
     const isCurrent = (data) => Boolean(data && space.guildId && String(data.guild_id) === space.guildId);
 
@@ -469,9 +486,9 @@
         const previousGuild = space.guildId;
         space.guildId = guildId != null ? String(guildId) : null;
         if (space.guildId !== previousGuild) {
-            // 表情符號是每個伺服器各自的，換空間就不能沿用
-            closeEmojiPicker();
-            if (tool && tool.emoji) tool = null;
+            // 表情符號和貼圖是每個伺服器各自的，換空間就不能沿用
+            closeArtPicker();
+            if (tool && tool.art) tool = null;
         }
         space.objects = new Map();
         for (const object of (data && data.objects) || []) {
@@ -1007,21 +1024,24 @@
         }
     }
 
-    /** (x, y) 上的掛畫（看佔地格）。 */
+    /** (x, y) 上的掛畫或海報（看佔地格）。 */
     function paintingAt(x, y) {
         const object = objectAtCell(x, y);
         const item = itemOf(object);
-        return item && item.emoji ? object : null;
+        return item && item.art ? object : null;
     }
 
-    /** 面向或點掛畫：提示列顯示掛的是哪個表情符號。 */
+    /** 面向或點掛畫、海報：提示列顯示掛的是哪個表情符號、哪張貼圖。 */
     function tryLookAtPainting(x, y) {
         if (!isSpaceActive() || isCapturingInput()) return false;
         const object = paintingAt(x, y);
         if (!object) return false;
-        hint(object.emoji && object.emoji.name
-            ? tr("牆上掛著 :{name}:", { name: object.emoji.name })
-            : tr("牆上掛著一幅表情符號掛畫"));
+        const art = artOf(object);
+        if (itemOf(object).art === "sticker") {
+            hint(art && art.name ? tr("牆上貼著貼圖「{name}」", { name: art.name }) : tr("牆上貼著一張貼圖海報"));
+        } else {
+            hint(art && art.name ? tr("牆上掛著 :{name}:", { name: art.name }) : tr("牆上掛著一幅表情符號掛畫"));
+        }
         return true;
     }
 
@@ -1144,7 +1164,7 @@
         const anchor = anchorForTap(item, tx, ty);
         const problem = placementProblem(item, anchor.x, anchor.y);
         if (problem) {
-            hint(tr(MESSAGES[problem]));
+            hint(problemText(problem, item));
             return;
         }
         if (space.objects.size >= Number(space.decor.space_limit || Infinity)) {
@@ -1155,13 +1175,13 @@
             hint(tr(MESSAGES.member_limit));
             return;
         }
-        if (item.emoji && !tool.emoji) {
-            hint(tr(MESSAGES.no_emoji));
+        if (item.art && !tool.art) {
+            hint(tr(item.art === "sticker" ? MESSAGES.no_sticker : MESSAGES.no_emoji));
             return;
         }
         // 等伺服器廣播 object_placed 才畫出來，不用處理失敗時的還原
         const payload = { item_id: item.id, x: anchor.x, y: anchor.y };
-        if (item.emoji) payload.emoji_id = tool.emoji.id;
+        if (item.art) payload[`${item.art}_id`] = tool.art.id; // emoji_id 或 sticker_id
         emit("object_place", payload);
     }
 
@@ -1178,7 +1198,7 @@
                 hint(tr(MESSAGES.not_owner));
                 return;
             }
-            selectTool({ type: "move", objectId: object.id, itemId: object.item_id, emoji: object.emoji || null });
+            selectTool({ type: "move", objectId: object.id, itemId: object.item_id, art: artOf(object) });
             return;
         }
         const item = itemOf(carried);
@@ -1193,11 +1213,16 @@
         }
         const problem = placementProblem(item, anchor.x, anchor.y, carried);
         if (problem) {
-            hint(tr(MESSAGES[problem]));
+            hint(problemText(problem, item));
             return;
         }
         emit("object_move", { id: carried.id, x: anchor.x, y: anchor.y });
         selectTool({ type: "move" });
+    }
+
+    /** 擺放、移動被拒絕的原因；海報有自己的「只能貼在牆面上」。 */
+    function problemText(problem, item) {
+        return tr(MESSAGES[problem === "not_wall" && item && item.art === "sticker" ? "not_wall_poster" : problem]);
     }
 
     function selectTool(next) {
@@ -1217,10 +1242,10 @@
         const item = carried ? itemOf(carried) : catalog.items.get(tool.itemId);
         if (!item) return null;
         const anchor = anchorForTap(item, $gameMap.canvasToMapX(mouse.x), $gameMap.canvasToMapY(mouse.y));
-        return {
-            x: anchor.x, y: anchor.y, item, problem: placementProblem(item, anchor.x, anchor.y, carried),
-            emoji: (carried ? carried.emoji : tool.emoji) || null,
-        };
+        const target = { x: anchor.x, y: anchor.y, item, problem: placementProblem(item, anchor.x, anchor.y, carried) };
+        // 預覽和真的物件一樣把圖放在 emoji／sticker 欄位
+        if (item.art) target[item.art] = (carried ? artOf(carried, item) : tool.art) || null;
+        return target;
     }
 
     document.addEventListener("pointermove", (event) => {
@@ -1542,6 +1567,55 @@
         bitmap.baseTexture.update();
     }
 
+    // 貼圖海報：48 像素的格子裡，紙約 40 像素、貼圖 34 像素；沒有畫框，上面兩角貼膠帶
+    const POSTER_SIZE = 40;
+    const POSTER_ART = 34;
+
+    /** 海報加貼圖（等比例縮放、置中）；圖還沒載好或載不到（貼圖被刪掉）時畫問號。 */
+    function drawPoster(bitmap, image) {
+        bitmap.clear();
+        const context = bitmap.context;
+        const left = (TILE - POSTER_SIZE) / 2;
+        const top = 3;
+        context.save();
+        context.fillStyle = "rgba(0,0,0,0.25)";
+        context.fillRect(left + 2, top + 3, POSTER_SIZE, POSTER_SIZE);
+        const paper = context.createLinearGradient(0, top, 0, top + POSTER_SIZE);
+        paper.addColorStop(0, "#fffdf6");
+        paper.addColorStop(1, "#e9e0ca");
+        context.fillStyle = paper;
+        context.fillRect(left, top, POSTER_SIZE, POSTER_SIZE);
+        context.strokeStyle = "rgba(90,70,40,0.35)";
+        context.lineWidth = 1;
+        context.strokeRect(left + 0.5, top + 0.5, POSTER_SIZE - 1, POSTER_SIZE - 1);
+        context.restore();
+        const ax = (TILE - POSTER_ART) / 2;
+        const ay = top + (POSTER_SIZE - POSTER_ART) / 2;
+        if (image && image.isReady() && image.width > 0) {
+            const scale = Math.min(POSTER_ART / image.width, POSTER_ART / image.height);
+            const w = Math.max(1, Math.round(image.width * scale));
+            const h = Math.max(1, Math.round(image.height * scale));
+            bitmap.blt(image, 0, 0, image.width, image.height, ax + Math.floor((POSTER_ART - w) / 2), ay + Math.floor((POSTER_ART - h) / 2), w, h);
+        } else {
+            bitmap.fontSize = 18;
+            bitmap.outlineWidth = 0;
+            bitmap.textColor = "#9a8a70";
+            bitmap.drawText("?", left, top, POSTER_SIZE, POSTER_SIZE, "center");
+        }
+        // 膠帶壓在紙和貼圖上面
+        context.save();
+        context.fillStyle = "rgba(236,222,168,0.85)";
+        for (const [cx, angle] of [[left + 3, -0.6], [left + POSTER_SIZE - 3, 0.6]]) {
+            context.save();
+            context.translate(cx, top + 2);
+            context.rotate(angle);
+            context.fillRect(-7, -3, 14, 6);
+            context.restore();
+        }
+        context.restore();
+        bitmap.baseTexture.update();
+    }
+
     class Sprite_ExploreFurniture extends Sprite {
         constructor(object, item) {
             super();
@@ -1550,8 +1624,8 @@
             this.z = 3; // 和一般角色同一層，依 y 決定前後
             this._object = null;
             this._item = null;
-            this._itemKey = undefined; // 物品加上掛畫的表情符號；變了才重畫
-            this._emojiImage = null;
+            this._itemKey = undefined; // 物品加上掛畫、海報的圖；變了才重畫
+            this._artImage = null;
             this._layerSprites = [];
             this._badge = null;
             this._music = null;
@@ -1560,12 +1634,12 @@
 
         setItem(object, item) {
             this._object = object;
-            const emoji = item && item.emoji ? normalizeEmoji(object && object.emoji) : null;
-            const key = item ? `${item.id}|${emoji ? emoji.id : ""}` : null;
+            const art = artOf(object, item);
+            const key = item ? `${item.id}|${art ? art.id : ""}` : null;
             if (this._itemKey === key) return;
             this._itemKey = key;
             this._item = item;
-            this._emojiImage = null;
+            this._artImage = null;
             for (const sprite of this._layerSprites) this.removeChild(sprite);
             this._layerSprites = [];
             if (this._badge) this.removeChild(this._badge);
@@ -1576,8 +1650,8 @@
                 return;
             }
             this.z = this.layerZ(item);
-            if (item.emoji) {
-                this.setPainting(emoji);
+            if (item.art) {
+                this.setPainting(item.art, art);
                 return;
             }
             this.bitmap = ImageManager.loadTileset(item.sheet);
@@ -1621,16 +1695,18 @@
             return item.wall ? 1 : 3;
         }
 
-        setPainting(emoji) {
+        /** 掛畫（kind "emoji"，畫框）或海報（"sticker"，貼膠帶的紙）。 */
+        setPainting(kind, art) {
             const bitmap = new Bitmap(TILE, TILE);
             this.bitmap = bitmap;
             this.setFrame(0, 0, TILE, TILE);
-            const image = emoji && space.guildId ? loadUrlImage(emojiUrl(space.guildId, emoji.id)) : null;
-            this._emojiImage = image;
-            drawPainting(bitmap, image);
+            const draw = kind === "sticker" ? drawPoster : drawPainting;
+            const image = art && space.guildId ? loadUrlImage(artUrl(kind, space.guildId, art.id)) : null;
+            this._artImage = image;
+            draw(bitmap, image);
             if (image && !image.isReady() && !image.isError()) {
                 image.addLoadListener(() => {
-                    if (this._emojiImage === image && this.bitmap === bitmap) drawPainting(bitmap, image);
+                    if (this._artImage === image && this.bitmap === bitmap) draw(bitmap, image);
                 });
             }
         }
@@ -1847,11 +1923,11 @@
 
         document.getElementById("ed-launcher").onclick = () => (panelOpen ? closePanel() : openPanel());
         document.getElementById("ed-remove").onclick = () => {
-            closeEmojiPicker();
+            closeArtPicker();
             selectTool(tool && tool.type === "remove" ? null : { type: "remove" });
         };
         document.getElementById("ed-move").onclick = () => {
-            closeEmojiPicker();
+            closeArtPicker();
             selectTool(tool && tool.type === "move" ? null : { type: "move" });
         };
         document.getElementById("ed-member").onchange = (event) => {
@@ -1873,7 +1949,7 @@
     /** 關掉佈置面板；成長卡片也一起關（打開圖塊編輯器時 DiscordExplore 會呼叫這裡）。 */
     function closePanel() {
         closeGrowthCard();
-        closeEmojiPicker();
+        closeArtPicker();
         if (!panelOpen && !tool) return;
         panelOpen = false;
         tool = null;
@@ -1889,33 +1965,43 @@
             button.style.cssText = `${BUTTON_STYLE};flex:1;background:${entry.id === category ? "rgba(92,169,255,0.5)" : "rgba(255,255,255,0.12)"}`;
             button.onclick = () => {
                 category = entry.id;
-                closeEmojiPicker();
+                closeArtPicker();
                 renderPanel();
             };
             row.appendChild(button);
         }
     }
 
-    /** 掛畫的縮圖：小畫框，選好表情符號時畫那個表情符號。 */
+    /** 掛畫的縮圖是小畫框、海報的是貼膠帶的紙；選好圖時畫那張圖。 */
     function paintingThumb(item) {
+        const poster = item.art === "sticker";
         const box = document.createElement("div");
-        box.style.cssText = "width:30px;height:30px;box-sizing:border-box;border:4px solid #8a5a2b;background:#f4ecd8;display:flex;align-items:center;justify-content:center;font-size:14px;pointer-events:none;box-shadow:0 1px 2px rgba(0,0,0,0.45)";
-        const chosen = tool && tool.type === "place" && tool.itemId === item.id ? tool.emoji : null;
+        box.style.cssText = poster
+            ? "position:relative;width:32px;height:32px;box-sizing:border-box;border:1px solid rgba(90,70,40,0.4);background:#fbf7ec;display:flex;align-items:center;justify-content:center;font-size:16px;pointer-events:none;box-shadow:1px 2px 2px rgba(0,0,0,0.4)"
+            : "width:30px;height:30px;box-sizing:border-box;border:4px solid #8a5a2b;background:#f4ecd8;display:flex;align-items:center;justify-content:center;font-size:14px;pointer-events:none;box-shadow:0 1px 2px rgba(0,0,0,0.45)";
+        const chosen = tool && tool.type === "place" && tool.itemId === item.id ? tool.art : null;
         if (chosen && space.guildId) {
             const img = document.createElement("img");
-            img.src = emojiUrl(space.guildId, chosen.id);
+            img.src = artUrl(item.art, space.guildId, chosen.id);
             img.alt = "";
-            img.style.cssText = "width:18px;height:18px;object-fit:contain";
+            img.style.cssText = poster ? "width:26px;height:26px;object-fit:contain" : "width:18px;height:18px;object-fit:contain";
             box.appendChild(img);
         } else {
-            box.textContent = "😀";
+            box.textContent = poster ? "🐱" : "😀";
+        }
+        if (poster) {
+            for (const [side, angle] of [["left", -35], ["right", 35]]) {
+                const tape = document.createElement("div");
+                tape.style.cssText = `position:absolute;top:-2px;${side}:-4px;width:12px;height:5px;background:rgba(236,222,168,0.9);transform:rotate(${angle}deg)`;
+                box.appendChild(tape);
+            }
         }
         return box;
     }
 
     /** 目錄縮圖：底圖與每張疊圖各用一個 div 裁出圖塊範圍。 */
     function thumbElement(item) {
-        if (item.emoji) return paintingThumb(item);
+        if (item.art) return paintingThumb(item);
         const bounds = itemBounds(item);
         const scale = Math.min(THUMB / bounds.width, THUMB / bounds.height);
         const sheetSize = SHEET_TILES * TILE * scale;
@@ -1969,56 +2055,60 @@
         return button;
     }
 
-    // --- 掛畫的表情符號選擇 ---
+    // --- 掛畫的表情符號、海報的貼圖選擇 ---
 
-    function openEmojiPicker(item) {
-        emojiPicker.open = true;
-        emojiPicker.itemId = item.id;
-        if (emojiPicker.guildId !== space.guildId) {
-            emojiPicker.guildId = space.guildId;
-            emojiPicker.list = null;
-            emojiPicker.loading = false; // 上一個空間還沒回來的請求不算
-            emojiPicker.error = false;
+    function openArtPicker(item) {
+        artPicker.open = true;
+        artPicker.itemId = item.id;
+        artPicker.kind = item.art;
+        if (artPicker.guildId !== space.guildId) {
+            artPicker.guildId = space.guildId;
+            artPicker.lists = null;
+            artPicker.loading = false; // 上一個空間還沒回來的請求不算
+            artPicker.error = false;
         }
-        if (!emojiPicker.list && !emojiPicker.loading) loadEmojiList();
+        if (!artPicker.lists && !artPicker.loading) loadArtLists();
         renderPanel();
     }
 
-    function closeEmojiPicker() {
-        emojiPicker.open = false;
+    function closeArtPicker() {
+        artPicker.open = false;
     }
 
-    /** 這個伺服器所有人都能用的自訂表情符號（只有能佈置的人拿得到）。 */
-    function loadEmojiList() {
+    /** 這個伺服器所有人都能用的自訂表情符號與能貼的貼圖（只有能佈置的人拿得到）。 */
+    function loadArtLists() {
         const b = bridge();
         const guildId = space.guildId;
         if (!b || typeof b.request !== "function" || !guildId) return;
-        emojiPicker.loading = true;
-        emojiPicker.error = false;
+        artPicker.loading = true;
+        artPicker.error = false;
         b.request(`/api/explore/space/${encodeURIComponent(guildId)}/emojis`)
             .then((data) => {
-                if (emojiPicker.guildId !== guildId) return;
-                const list = data && Array.isArray(data.emojis) ? data.emojis : [];
-                emojiPicker.list = list.map(normalizeEmoji).filter(Boolean);
+                if (artPicker.guildId !== guildId) return;
+                const list = (key) => (data && Array.isArray(data[key]) ? data[key] : []).map(normalizeArt).filter(Boolean);
+                artPicker.lists = { emoji: list("emojis"), sticker: list("stickers") };
             })
             .catch((error) => {
-                console.warn("[ExploreRooms] emoji list failed", error);
-                if (emojiPicker.guildId === guildId) emojiPicker.error = true;
+                console.warn("[ExploreRooms] emoji/sticker list failed", error);
+                if (artPicker.guildId === guildId) artPicker.error = true;
             })
             .finally(() => {
-                if (emojiPicker.guildId !== guildId) return;
-                emojiPicker.loading = false;
+                if (artPicker.guildId !== guildId) return;
+                artPicker.loading = false;
                 renderPanel();
             });
     }
 
-    function renderEmojiPicker(grid) {
+    const pickerList = () => (artPicker.lists ? artPicker.lists[artPicker.kind] || [] : null);
+
+    function renderArtPicker(grid) {
+        const sticker = artPicker.kind === "sticker";
         const back = document.createElement("button");
-        back.id = "ed-emoji-back";
+        back.id = "ed-art-back";
         back.textContent = tr("← 回到家具");
         back.style.cssText = `${BUTTON_STYLE};grid-column:1 / -1`;
         back.onclick = () => {
-            closeEmojiPicker();
+            closeArtPicker();
             renderPanel();
         };
         grid.appendChild(back);
@@ -2028,24 +2118,32 @@
             div.style.cssText = "grid-column:1 / -1;font-size:12px;opacity:0.75;padding:6px 2px;line-height:1.5";
             grid.appendChild(div);
         };
-        if (emojiPicker.loading && !emojiPicker.list) return note(tr("表情符號載入中…"));
-        if (emojiPicker.error) return note(tr("表情符號載入失敗，回到家具再點一次掛畫試試"));
-        if (!emojiPicker.list || !emojiPicker.list.length) return note(tr("這個伺服器還沒有大家都能用的自訂表情符號"));
-        for (const emoji of emojiPicker.list) {
+        const list = pickerList();
+        if (artPicker.loading && !list) return note(sticker ? tr("貼圖載入中…") : tr("表情符號載入中…"));
+        if (artPicker.error) {
+            return note(sticker ? tr("貼圖載入失敗，回到家具再點一次海報試試") : tr("表情符號載入失敗，回到家具再點一次掛畫試試"));
+        }
+        if (!list || !list.length) {
+            return note(sticker ? tr("這個伺服器還沒有能貼的貼圖") : tr("這個伺服器還沒有大家都能用的自訂表情符號"));
+        }
+        for (const art of list) {
+            const label = sticker ? art.name : `:${art.name}:`;
             const button = document.createElement("button");
-            button.dataset.emoji = emoji.id;
-            button.title = `:${emoji.name}:`;
-            button.style.cssText = "height:44px;border-radius:8px;padding:0;border:2px solid transparent;background:rgba(255,255,255,0.1);cursor:pointer;display:flex;align-items:center;justify-content:center";
+            button.dataset[artPicker.kind] = art.id; // data-emoji／data-sticker
+            button.title = label;
+            button.style.cssText = `height:${sticker ? 52 : 44}px;border-radius:8px;padding:0;border:2px solid transparent;background:rgba(255,255,255,0.1);cursor:pointer;display:flex;align-items:center;justify-content:center`;
             const img = document.createElement("img");
-            img.src = emojiUrl(space.guildId, emoji.id);
-            img.alt = `:${emoji.name}:`;
+            img.src = artUrl(artPicker.kind, space.guildId, art.id);
+            img.alt = label;
             img.loading = "lazy";
-            img.style.cssText = "width:30px;height:30px;object-fit:contain;pointer-events:none";
+            img.style.cssText = `width:${sticker ? 42 : 30}px;height:${sticker ? 42 : 30}px;object-fit:contain;pointer-events:none`;
             button.appendChild(img);
             button.onclick = () => {
-                closeEmojiPicker();
-                selectTool({ type: "place", itemId: emojiPicker.itemId, emoji: { id: emoji.id, name: emoji.name } });
-                hint(tr("點牆面把 :{name}: 掛上去", { name: emoji.name }));
+                closeArtPicker();
+                selectTool({ type: "place", itemId: artPicker.itemId, art: { id: art.id, name: art.name } });
+                hint(sticker
+                    ? tr("點牆面把「{name}」貼上去", { name: art.name })
+                    : tr("點牆面把 :{name}: 掛上去", { name: art.name }));
             };
             grid.appendChild(button);
         }
@@ -2054,8 +2152,8 @@
     function renderGrid() {
         const grid = document.getElementById("ed-grid");
         grid.textContent = "";
-        if (emojiPicker.open) {
-            renderEmojiPicker(grid);
+        if (artPicker.open) {
+            renderArtPicker(grid);
             return;
         }
         for (const item of catalog.items.values()) {
@@ -2066,8 +2164,8 @@
             button.title = locked ? lockedTitle(item) : tr(item.name);
             button.onclick = locked
                 ? () => hint(button.title)
-                : item.emoji
-                    ? () => (selected ? selectTool(null) : openEmojiPicker(item)) // 掛畫：先選表情符號
+                : item.art
+                    ? () => (selected ? selectTool(null) : openArtPicker(item)) // 掛畫、海報：先選圖
                     : () => selectTool(selected ? null : { type: "place", itemId: item.id });
             grid.appendChild(button);
         }
@@ -2105,8 +2203,14 @@
             const item = itemOf(carried);
             status = tr("移動：{name}（點新的位置，點原位放回）", { name: item ? tr(item.name) : "" });
         } else if (moving) status = tr("點一下要移動的物件");
-        else if (emojiPicker.open) status = tr("選一個要掛上去的表情符號");
-        else if (tool && tool.emoji) status = tr("掛上 :{name}:（點牆面）", { name: tool.emoji.name });
+        else if (artPicker.open) {
+            status = artPicker.kind === "sticker" ? tr("選一張要貼上去的貼圖") : tr("選一個要掛上去的表情符號");
+        } else if (tool && tool.art) {
+            const item = catalog && catalog.items.get(tool.itemId);
+            status = item && item.art === "sticker"
+                ? tr("貼上「{name}」（點牆面）", { name: tool.art.name })
+                : tr("掛上 :{name}:（點牆面）", { name: tool.art.name });
+        }
         else if (tool && catalog && catalog.items.get(tool.itemId)) {
             status = tr("擺放：{name}（點地圖）", { name: tr(catalog.items.get(tool.itemId).name) });
         }
@@ -2722,11 +2826,12 @@
                 sending: board.sending,
                 status: board.status,
             },
-            emojiPicker: {
-                open: emojiPicker.open,
-                loading: emojiPicker.loading,
-                error: emojiPicker.error,
-                count: emojiPicker.list ? emojiPicker.list.length : null,
+            artPicker: {
+                open: artPicker.open,
+                kind: artPicker.kind,
+                loading: artPicker.loading,
+                error: artPicker.error,
+                count: pickerList() ? pickerList().length : null,
             },
             jukebox: {
                 open: jukebox.open,
