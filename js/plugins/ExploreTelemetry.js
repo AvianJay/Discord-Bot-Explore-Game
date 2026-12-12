@@ -14,9 +14,9 @@
  *
  * 階段：
  *   scripts : 本 plugin 執行（引擎與 plugin 腳本載入完成）
- *   engine  : 第一張地圖開始（RMMZ 開機、資料庫與 Effekseer 載入完成）
+ *   engine  : 第一張地圖開始（RMMZ 開機、資料庫載入完成；Effekseer 已改為背景載入）
  *   auth    : 開關 1 開啟（登入完成，Socket 開始連線）
- *   gate    : 開關 2 開啟（通過「點擊開始」）
+ *   gate    : 開關 2 開啟（舊版是通過「點擊開始」；現在由等待室事件自動開啟）
  *   ready   : 離開等待室後，第一張地圖開始（玩家可操作）
  *
  * 登入步驟（由 DiscordExplore 呼叫 ExploreTelemetry.markLogin 記錄，名稱一定以 login_ 開頭）：

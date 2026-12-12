@@ -1,3 +1,18 @@
+/* [Explore] Safe areas inside Discord (notch, rounded corners, gesture bar).
+   Discord provides --discord-safe-area-inset-*; env() covers iOS and local
+   testing. Used by the DOM overlays created in DiscordExplore.js. */
+:root {
+    --explore-sait: var(--discord-safe-area-inset-top, env(safe-area-inset-top, 0px));
+    --explore-saib: var(--discord-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+    --explore-sail: var(--discord-safe-area-inset-left, env(safe-area-inset-left, 0px));
+    --explore-sair: var(--discord-safe-area-inset-right, env(safe-area-inset-right, 0px));
+}
+/* [Explore] Picture-in-picture: only the game canvas stays visible. */
+body.explore-pip #explore-music-shell,
+body.explore-pip #explore-chat-shell,
+body.explore-pip #explore-editor-shell {
+    display: none !important;
+}
 body {
     -moz-user-select: none;
     -webkit-user-select: none;
