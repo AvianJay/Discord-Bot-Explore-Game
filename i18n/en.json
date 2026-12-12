@@ -531,6 +531,16 @@
   "還有 {count} 位成員也來過。": "{count} more members also came by.",
   "另外有 {count} 位其他伺服器的訪客來過。": "{count} visitors from other servers also came by.",
   "不要把我列進最近來過的人": "Don't list me as a recent visitor",
-  "你不會出現在任何空間的名單裡。": "You won't appear in any space's list.",
-  "勾選後會刪掉你在所有空間的到訪紀錄。": "Checking this deletes your visits in every space."
+  "你不會出現在任何空間的名單裡，Discord 的狀態訊息也只算人數。": "You won't appear on any space's list, and the Discord status message only counts you.",
+  "勾選後會刪掉你在所有空間的到訪紀錄，Discord 的狀態訊息也不會顯示你的名字。": "Checking this deletes your visits in every space, and the Discord status message won't show your name.",
+  "專心中": "Focusing",
+  "工作中": "Working",
+  "聽音樂": "Listening to music",
+  "打遊戲": "Gaming",
+  "吃東西": "Eating",
+  "歡迎聊天": "Up for a chat",
+  "暫時離開": "Away for a bit",
+  "還沒有設定": "Not set",
+  "清除狀態": "Clear status",
+  "自訂狀態（{max} 字內），按 Enter": "Custom status (up to {max} characters), press Enter"
 }
