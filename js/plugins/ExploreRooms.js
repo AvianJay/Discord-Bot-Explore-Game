@@ -18,6 +18,11 @@
  * 座位：目錄裡 seat: true 的家具，佔地最下排每一格可以坐一個人。
  * 面向座位按確定鍵，或點座位走過去，就會坐下；按方向鍵、確定鍵或點地圖起身。
  * 誰坐在哪裡由伺服器決定（seat_take／seat_leave），其他玩家看得到坐姿。
+ *
+ * 留言簿：目錄裡 board: true 的家具。面向它按確定鍵或點它，會打開這個空間的留言。
+ * 留言跟著空間存在伺服器（note_post／note_remove），收起留言簿也不會消失；
+ * 和聊天分開：聊天是當下的對話，留言是留下來給之後的人看的。
+ * 有自己還沒看過的新留言時，留言簿上方會出現驚嘆號。
  */
 
 (() => {
@@ -60,6 +65,20 @@
     // 坐著時畫面往上提幾個像素，看起來像坐在椅面上
     const SEAT_LIFT = 10;
 
+    const NOTE_MESSAGES = {
+        forbidden: N_("只有伺服器成員可以留言"),
+        no_board: N_("這個空間沒有留言簿了"),
+        too_fast: N_("留言太快了，等一下再試"),
+        note_limit: N_("你的留言已達上限，先刪掉一則舊的吧"),
+        not_found: N_("這則留言已經不在了"),
+        not_owner: N_("只能刪除自己的留言"),
+        empty: N_("寫點什麼再送出吧"),
+    };
+    const NOTE_KEEP = 50; // 本機最多留幾則（伺服器一次給最新 30 則）
+    const SEEN_STORAGE_PREFIX = "explore.board.seen.";
+    // img/system/Balloon.png 第一列（驚嘆號）最後一格
+    const BALLOON_FRAME = [7 * TILE, 0, TILE, TILE];
+
     let catalog = null; // { categories: [{id, name}], items: Map<id, item> }
     let catalogPromise = null;
 
@@ -78,6 +97,16 @@
     let category = null;
     let mouse = null; // 滑鼠在畫布上的位置（觸控裝置沒有，就不顯示預覽）
 
+    const board = {
+        notes: [], // 由舊到新：{ id, user_id, name, text, ts }
+        rights: null, // 後端 _build_space_board_payload 的內容
+        open: false,
+        seen: 0, // 看過的最新留言 id（存在 localStorage，每個空間分開）
+        sending: false,
+        sendingTimer: null,
+        status: "", // 面板裡的錯誤訊息
+    };
+
     const bridge = () => window.DiscordExploreBridge || null;
 
     function hint(text) {
@@ -92,6 +121,37 @@
     }
 
     // --- 家具目錄 ---
+
+    /** 疊在底圖上的圖塊；dx/dy 是像素，相對於底圖左上角。 */
+    function normalizeLayers(raw) {
+        if (!Array.isArray(raw)) return [];
+        return raw
+            .filter((layer) => layer && layer.sheet)
+            .map((layer) => ({
+                sheet: String(layer.sheet),
+                sx: Number(layer.sx) || 0,
+                sy: Number(layer.sy) || 0,
+                w: Math.max(1, Number(layer.w) || 1),
+                h: Math.max(1, Number(layer.h) || 1),
+                dx: Number(layer.dx) || 0,
+                dy: Number(layer.dy) || 0,
+            }));
+    }
+
+    /** 底圖加上所有疊圖的範圍（像素，相對於底圖左上角）。 */
+    function itemBounds(item) {
+        let left = 0;
+        let top = 0;
+        let right = item.w * TILE;
+        let bottom = item.h * TILE;
+        for (const layer of item.layers) {
+            left = Math.min(left, layer.dx);
+            top = Math.min(top, layer.dy);
+            right = Math.max(right, layer.dx + layer.w * TILE);
+            bottom = Math.max(bottom, layer.dy + layer.h * TILE);
+        }
+        return { left, top, width: right - left, height: bottom - top };
+    }
 
     function normalizeCatalog(raw) {
         const items = new Map();
@@ -111,6 +171,8 @@
                 fw: Math.max(1, Number(entry.fw) || w),
                 fh: Math.max(1, Number(entry.fh) || h),
                 seat: Boolean(entry.seat),
+                board: Boolean(entry.board),
+                layers: normalizeLayers(entry.layers),
             });
         }
         const categories = ((raw && raw.categories) || [])
@@ -257,6 +319,7 @@
         space.decor = data && data.decor ? { ...data.decor } : null;
         space.userId = userId != null ? String(userId) : null;
         space.version++;
+        setBoard(data);
         if (!canDecorate()) closePanel();
         loadCatalog();
         refresh();
@@ -269,6 +332,7 @@
         space.objects = new Map();
         space.decor = null;
         space.version++;
+        setBoard(null);
         closePanel();
         refresh();
     }
@@ -286,6 +350,10 @@
         if (space.objects.delete(Number(data.id))) {
             space.version++;
             renderPanel();
+            if (board.open && !hasBoard()) {
+                closeBoard();
+                hint(tr(NOTE_MESSAGES.no_board));
+            }
         }
     }
 
@@ -390,24 +458,180 @@
         emit("seat_leave", { x: exit.x, y: exit.y, direction: player.direction() });
     }
 
-    // 面向座位按確定鍵
+    // --- 留言簿 ---
+
+    const isBoardObject = (object) => Boolean(itemOf(object) && itemOf(object).board);
+
+    function hasBoard() {
+        for (const object of space.objects.values()) if (isBoardObject(object)) return true;
+        return false;
+    }
+
+    function boardAt(x, y) {
+        const object = objectAtCell(x, y);
+        return isBoardObject(object) ? object : null;
+    }
+
+    function normalizeNote(note) {
+        return {
+            id: Number(note.id),
+            user_id: String(note.user_id || ""),
+            name: String(note.name || ""),
+            text: String(note.text || ""),
+            ts: Number(note.ts) || 0,
+        };
+    }
+
+    const isMyNote = (note) => {
+        const userId = myUserId();
+        return Boolean(userId && note.user_id === String(userId));
+    };
+
+    function loadSeen(guildId) {
+        try {
+            return Number(window.localStorage.getItem(SEEN_STORAGE_PREFIX + guildId)) || 0;
+        } catch (error) {
+            return 0;
+        }
+    }
+
+    function markSeen() {
+        const latest = board.notes.length ? board.notes[board.notes.length - 1].id : 0;
+        if (latest <= board.seen) return;
+        board.seen = latest;
+        try {
+            window.localStorage.setItem(SEEN_STORAGE_PREFIX + space.guildId, String(latest));
+        } catch (error) {
+            // 不能用 localStorage 時只記在這次遊玩
+        }
+    }
+
+    /** 有別人留、自己還沒看過的留言（留言簿上方顯示驚嘆號）。 */
+    const hasUnread = () => board.notes.some((note) => note.id > board.seen && !isMyNote(note));
+
+    function setBoard(data) {
+        board.notes = ((data && data.notes) || []).filter((note) => note && note.id != null).map(normalizeNote);
+        board.rights = data && data.board ? { ...data.board } : null;
+        board.seen = space.guildId ? loadSeen(space.guildId) : 0;
+        board.status = "";
+        setSending(false);
+        closeBoard();
+    }
+
+    function tryOpenBoard(x, y) {
+        if (!isSpaceActive() || isCapturingInput() || !boardAt(x, y)) return false;
+        openBoard();
+        return true;
+    }
+
+    function openBoard() {
+        closePanel();
+        board.open = true;
+        board.status = "";
+        markSeen();
+        renderBoard();
+    }
+
+    function closeBoard() {
+        if (!board.open) return;
+        board.open = false;
+        const input = document.getElementById("eb-input");
+        if (input) input.blur();
+        renderBoard();
+    }
+
+    function setSending(value) {
+        board.sending = value;
+        clearTimeout(board.sendingTimer);
+        board.sendingTimer = value ? setTimeout(() => setSending(false), 5000) : null;
+        renderComposer();
+    }
+
+    /** 留言簿開著時錯誤寫在面板裡（提示列會被面板蓋住），關著時用提示列。 */
+    function boardStatus(text) {
+        if (board.open) {
+            board.status = text;
+            renderComposer();
+        } else {
+            hint(text);
+        }
+    }
+
+    function sendNote() {
+        const input = document.getElementById("eb-input");
+        if (!input || board.sending) return;
+        const text = input.value.trim();
+        if (!text) {
+            boardStatus(tr(NOTE_MESSAGES.empty));
+            return;
+        }
+        const rights = board.rights || {};
+        if (board.notes.filter(isMyNote).length >= Number(rights.per_user || Infinity)) {
+            boardStatus(tr(NOTE_MESSAGES.note_limit));
+            return;
+        }
+        board.status = "";
+        setSending(true);
+        emit("note_post", { text });
+    }
+
+    function onNotePosted(data) {
+        if (!isCurrent(data) || !data.note) return;
+        const note = normalizeNote(data.note);
+        if (board.notes.some((existing) => existing.id === note.id)) return;
+        board.notes.push(note);
+        board.notes.sort((a, b) => a.id - b.id);
+        if (board.notes.length > NOTE_KEEP) board.notes.splice(0, board.notes.length - NOTE_KEEP);
+        if (isMyNote(note)) {
+            const input = document.getElementById("eb-input");
+            if (input) input.value = "";
+            board.status = "";
+            setSending(false);
+        } else if (!board.open && isSpaceActive()) {
+            hint(tr("{name} 在留言簿留言了", { name: note.name }));
+        }
+        if (board.open) markSeen();
+        renderBoard();
+    }
+
+    function onNoteRemoved(data) {
+        if (!isCurrent(data)) return;
+        const before = board.notes.length;
+        board.notes = board.notes.filter((note) => note.id !== Number(data.id));
+        if (board.notes.length !== before) renderBoard();
+    }
+
+    function onNoteError(data) {
+        if (!isCurrent(data)) return;
+        setSending(false);
+        boardStatus(tr(NOTE_MESSAGES[data.code] || N_("留言沒有送出")));
+    }
+
+    // 面向座位或留言簿按確定鍵
     const _Game_Player_triggerButtonAction = Game_Player.prototype.triggerButtonAction;
     Game_Player.prototype.triggerButtonAction = function () {
         if (_Game_Player_triggerButtonAction.call(this)) return true;
         if (!Input.isTriggered("ok")) return false;
         const x = $gameMap.roundXWithDirection(this.x, this.direction());
         const y = $gameMap.roundYWithDirection(this.y, this.direction());
-        return trySit(x, y);
+        return trySit(x, y) || tryOpenBoard(x, y);
     };
 
-    // 點座位：走到旁邊、面向座位時坐下
+    // 點座位或留言簿：走到旁邊、面向它時坐下或打開
     const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
     Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
-        if (trySit(x2, y2)) {
+        if (trySit(x2, y2) || tryOpenBoard(x2, y2)) {
             $gameTemp.clearDestination();
             return true;
         }
         return _Game_Player_triggerTouchActionD2.call(this, x2, y2);
+    };
+
+    // 看留言簿時不走路
+    const _Game_Player_canMove = Game_Player.prototype.canMove;
+    Game_Player.prototype.canMove = function () {
+        if (board.open) return false;
+        return _Game_Player_canMove.call(this);
     };
 
     // 坐著時不走路；方向鍵、確定鍵或點地圖就起身（點地圖的話起身後繼續走過去）
@@ -437,7 +661,10 @@
 
     const _Game_Player_performTransfer = Game_Player.prototype.performTransfer;
     Game_Player.prototype.performTransfer = function () {
-        if (this.isTransferring()) clearSelfSeat();
+        if (this.isTransferring()) {
+            clearSelfSeat();
+            closeBoard();
+        }
         _Game_Player_performTransfer.call(this);
     };
 
@@ -530,6 +757,8 @@
             this.z = 3; // 和一般角色同一層，依 y 決定前後
             this._object = null;
             this._item = null;
+            this._layerSprites = [];
+            this._badge = null;
             this.setItem(object, item);
         }
 
@@ -537,12 +766,39 @@
             this._object = object;
             if (this._item === item) return;
             this._item = item;
+            for (const sprite of this._layerSprites) this.removeChild(sprite);
+            this._layerSprites = [];
+            if (this._badge) this.removeChild(this._badge);
+            this._badge = null;
             if (!item) {
                 this.bitmap = null;
                 return;
             }
             this.bitmap = ImageManager.loadTileset(item.sheet);
             this.setFrame(item.sx * TILE, item.sy * TILE, item.w * TILE, item.h * TILE);
+            // 疊圖：座標原點是錨點（底邊中央），所以先移到底圖左上角
+            for (const layer of item.layers) {
+                const sprite = new Sprite(ImageManager.loadTileset(layer.sheet));
+                sprite.setFrame(layer.sx * TILE, layer.sy * TILE, layer.w * TILE, layer.h * TILE);
+                sprite.x = -(item.w * TILE) / 2 + layer.dx;
+                sprite.y = -item.h * TILE + layer.dy;
+                this._layerSprites.push(sprite);
+                this.addChild(sprite);
+            }
+            if (item.board && this.showsBadge()) {
+                const badge = new Sprite(ImageManager.loadSystem("Balloon"));
+                badge.setFrame(...BALLOON_FRAME);
+                badge.anchor.x = 0.5;
+                badge.anchor.y = 1;
+                badge.visible = false;
+                this._badgeY = -item.h * TILE + Math.min(0, itemBounds(item).top) + 4;
+                this._badge = badge;
+                this.addChild(badge);
+            }
+        }
+
+        showsBadge() {
+            return true;
         }
 
         update() {
@@ -557,6 +813,10 @@
             // 圖的底邊貼齊佔地的底邊、左右置中
             this.x = Math.round($gameMap.adjustX(object.x + item.fw / 2) * tw);
             this.y = Math.round($gameMap.adjustY(object.y + item.fh) * th);
+            if (this._badge) {
+                this._badge.visible = hasUnread();
+                this._badge.y = this._badgeY + Math.round(Math.sin(Graphics.frameCount / 14) * 2);
+            }
         }
     }
 
@@ -568,12 +828,18 @@
             this.visible = false;
         }
 
+        showsBadge() {
+            return false;
+        }
+
         update() {
             const target = ghostTarget();
             this.visible = Boolean(target);
             if (!target) return;
             this.setItem(target, target.item);
-            this.setBlendColor(target.problem ? [255, 48, 48, 160] : [0, 0, 0, 0]);
+            const blend = target.problem ? [255, 48, 48, 160] : [0, 0, 0, 0];
+            this.setBlendColor(blend);
+            for (const sprite of this._layerSprites) sprite.setBlendColor(blend);
             super.update();
         }
     }
@@ -630,6 +896,10 @@
 
     const _Scene_Map_processMapTouch = Scene_Map.prototype.processMapTouch;
     Scene_Map.prototype.processMapTouch = function () {
+        if (board.open) {
+            $gameTemp.clearDestination();
+            return;
+        }
         if (!isCapturingInput()) {
             _Scene_Map_processMapTouch.call(this);
             return;
@@ -642,6 +912,11 @@
 
     const _Scene_Map_isMenuCalled = Scene_Map.prototype.isMenuCalled;
     Scene_Map.prototype.isMenuCalled = function () {
+        // 看留言簿時取消鍵是「關掉留言簿」
+        if (board.open) {
+            if (Input.isTriggered("cancel") || TouchInput.isCancelled()) closeBoard();
+            return false;
+        }
         // 佈置時右鍵是「取消選取」，不是開選單
         if (isCapturingInput() && TouchInput.isCancelled()) {
             selectTool(null);
@@ -738,6 +1013,33 @@
         }
     }
 
+    /** 目錄縮圖：底圖與每張疊圖各用一個 div 裁出圖塊範圍。 */
+    function thumbElement(item) {
+        const bounds = itemBounds(item);
+        const scale = Math.min(THUMB / bounds.width, THUMB / bounds.height);
+        const sheetSize = SHEET_TILES * TILE * scale;
+        const box = document.createElement("div");
+        box.style.cssText = `position:relative;width:${Math.round(bounds.width * scale)}px;height:${Math.round(bounds.height * scale)}px;pointer-events:none`;
+        const base = { sheet: item.sheet, sx: item.sx, sy: item.sy, w: item.w, h: item.h, dx: 0, dy: 0 };
+        for (const part of [base, ...item.layers]) {
+            const div = document.createElement("div");
+            div.style.cssText = [
+                "position:absolute",
+                `left:${(part.dx - bounds.left) * scale}px`,
+                `top:${(part.dy - bounds.top) * scale}px`,
+                `width:${part.w * TILE * scale}px`,
+                `height:${part.h * TILE * scale}px`,
+                `background-image:url("img/tilesets/${encodeURIComponent(part.sheet)}.png")`,
+                "background-repeat:no-repeat",
+                `background-size:${sheetSize}px ${sheetSize}px`,
+                `background-position:-${part.sx * TILE * scale}px -${part.sy * TILE * scale}px`,
+                "image-rendering:pixelated",
+            ].join(";");
+            box.appendChild(div);
+        }
+        return box;
+    }
+
     function renderGrid() {
         const grid = document.getElementById("ed-grid");
         grid.textContent = "";
@@ -753,19 +1055,7 @@
                 `border:2px solid ${selected ? "#5cffa9" : "transparent"}`,
                 `background:${selected ? "rgba(92,255,169,0.18)" : "rgba(255,255,255,0.1)"}`,
             ].join(";");
-            const scale = Math.min(THUMB / (item.w * TILE), THUMB / (item.h * TILE));
-            const thumb = document.createElement("div");
-            const sheetSize = SHEET_TILES * TILE * scale;
-            thumb.style.cssText = [
-                `width:${Math.round(item.w * TILE * scale)}px`,
-                `height:${Math.round(item.h * TILE * scale)}px`,
-                `background-image:url("img/tilesets/${encodeURIComponent(item.sheet)}.png")`,
-                "background-repeat:no-repeat",
-                `background-size:${sheetSize}px ${sheetSize}px`,
-                `background-position:-${item.sx * TILE * scale}px -${item.sy * TILE * scale}px`,
-                "image-rendering:pixelated", "pointer-events:none",
-            ].join(";");
-            button.appendChild(thumb);
+            button.appendChild(thumbElement(item));
             button.onclick = () => selectTool(selected ? null : { type: "place", itemId: item.id });
             grid.appendChild(button);
         }
@@ -831,6 +1121,182 @@
         renderPanel();
     }
 
+    // --- 留言簿面板（DOM，畫面中央；背景點一下就關掉） ---
+
+    const PAPER = "#f6ecd6";
+    const INK = "#3b2a1a";
+
+    function ensureBoardPanel() {
+        let shell = document.getElementById("explore-board-shell");
+        if (shell) return shell;
+        shell = document.createElement("div");
+        shell.id = "explore-board-shell";
+        shell.style.cssText = "position:fixed;inset:0;z-index:9998;display:none;font-family:sans-serif";
+        shell.innerHTML = `
+<div id="eb-backdrop" style="position:absolute;inset:0;background:rgba(0,0,0,0.35)"></div>
+<div id="eb-panel" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:360px;max-width:calc(100vw - 32px);max-height:calc(100vh - 48px);display:flex;flex-direction:column;background:linear-gradient(135deg, rgba(58,40,24,0.97), rgba(92,64,38,0.95));color:#fff;border-radius:16px;padding:14px;box-shadow:0 18px 38px rgba(0,0,0,0.45);border:1px solid rgba(255,255,255,0.12);box-sizing:border-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <span id="eb-title" style="font-weight:700;font-size:15px"></span>
+    <button id="eb-close" style="${BUTTON_STYLE};font-size:14px;padding:2px 9px">✕</button>
+  </div>
+  <div id="eb-sub" style="font-size:11px;opacity:0.75;margin:4px 0 10px;line-height:1.5"></div>
+  <div id="eb-list" style="flex:1;min-height:60px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin;padding-right:2px"></div>
+  <div id="eb-compose" style="margin-top:10px">
+    <textarea id="eb-input" rows="2" style="width:100%;box-sizing:border-box;resize:none;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.25);color:#fff;padding:8px;font-size:13px;font-family:inherit"></textarea>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px">
+      <span id="eb-status" style="font-size:11px;color:#ffcf8a;flex:1;min-width:0"></span>
+      <span id="eb-counter" style="font-size:11px;opacity:0.7"></span>
+      <button id="eb-send" style="${BUTTON_STYLE};background:rgba(255,207,138,0.35);font-size:13px"></button>
+    </div>
+  </div>
+</div>`;
+        document.body.appendChild(shell);
+
+        // 面板上的操作不要穿透到遊戲（TouchInput 在 document 上監聽）
+        for (const name of ["mousedown", "mouseup", "touchstart", "touchend", "contextmenu", "wheel", "click"]) {
+            shell.addEventListener(name, (event) => event.stopPropagation());
+        }
+        shell.addEventListener("mousedown", (event) => {
+            if (event.target && event.target.tagName !== "TEXTAREA") event.preventDefault();
+        });
+        document.getElementById("eb-backdrop").onclick = () => closeBoard();
+        document.getElementById("eb-close").onclick = () => closeBoard();
+        document.getElementById("eb-send").onclick = () => sendNote();
+
+        const input = document.getElementById("eb-input");
+        // 打字時不要讓遊戲收到按鍵（WASD、Enter、Esc）
+        for (const name of ["keydown", "keyup", "keypress"]) {
+            input.addEventListener(name, (event) => {
+                event.stopPropagation();
+                if (name !== "keydown") return;
+                if (event.key === "Escape") closeBoard();
+                // 輸入法選字時的 Enter 不算送出
+                if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+                    event.preventDefault();
+                    sendNote();
+                }
+            });
+        }
+        input.addEventListener("input", () => renderCounter());
+        // 選單被停用時 isMenuCalled 不會被呼叫，Esc 也要能關
+        document.addEventListener("keydown", (event) => {
+            if (board.open && event.key === "Escape") {
+                closeBoard();
+                Input.clear();
+            }
+        });
+        return shell;
+    }
+
+    function formatNoteTime(ts) {
+        const locale = window.ExploreI18n ? window.ExploreI18n.locale() : undefined;
+        try {
+            return new Date(ts * 1000).toLocaleString(locale, {
+                month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+            });
+        } catch (error) {
+            return "";
+        }
+    }
+
+    function noteCard(note, rights) {
+        const card = document.createElement("div");
+        card.dataset.note = String(note.id);
+        card.style.cssText = `background:${PAPER};color:${INK};border-radius:8px;padding:8px 10px;box-shadow:0 2px 6px rgba(0,0,0,0.25)`;
+        const head = document.createElement("div");
+        head.style.cssText = "display:flex;align-items:baseline;gap:6px;margin-bottom:3px";
+        const name = document.createElement("span");
+        name.textContent = note.name;
+        name.style.cssText = "font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0";
+        const time = document.createElement("span");
+        time.textContent = formatNoteTime(note.ts);
+        time.style.cssText = "font-size:10px;opacity:0.6;white-space:nowrap;flex:1";
+        head.append(name, time);
+        if (isMyNote(note) || rights.can_manage) {
+            const remove = document.createElement("button");
+            remove.className = "eb-remove";
+            remove.textContent = tr("刪除");
+            remove.style.cssText = `border:none;background:rgba(59,42,26,0.12);color:${INK};border-radius:6px;padding:1px 7px;font-size:11px;cursor:pointer;white-space:nowrap`;
+            // 按兩次才刪：第一次變成「確定刪除？」，三秒內再按一次
+            remove.onclick = () => {
+                if (remove.dataset.armed) {
+                    emit("note_remove", { id: note.id });
+                    return;
+                }
+                remove.dataset.armed = "1";
+                remove.textContent = tr("確定刪除？");
+                remove.style.background = "rgba(200,60,40,0.85)";
+                remove.style.color = "#fff";
+                setTimeout(() => {
+                    if (!remove.isConnected) return;
+                    delete remove.dataset.armed;
+                    remove.textContent = tr("刪除");
+                    remove.style.background = "rgba(59,42,26,0.12)";
+                    remove.style.color = INK;
+                }, 3000);
+            };
+            head.appendChild(remove);
+        }
+        const text = document.createElement("div");
+        text.textContent = note.text;
+        text.style.cssText = "font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word";
+        card.append(head, text);
+        return card;
+    }
+
+    function renderCounter() {
+        const input = document.getElementById("eb-input");
+        const counter = document.getElementById("eb-counter");
+        if (!input || !counter) return;
+        const max = Number((board.rights && board.rights.max_length) || 140);
+        counter.textContent = `${input.value.length} / ${max}`;
+    }
+
+    function renderComposer() {
+        const send = document.getElementById("eb-send");
+        if (!send) return;
+        send.textContent = board.sending ? tr("送出中…") : tr("留言");
+        send.disabled = board.sending;
+        send.style.opacity = board.sending ? "0.6" : "1";
+        document.getElementById("eb-status").textContent = board.status || "";
+        renderCounter();
+    }
+
+    function renderBoard() {
+        if (!board.open && !document.getElementById("explore-board-shell")) return;
+        const shell = ensureBoardPanel();
+        shell.style.display = board.open ? "block" : "none";
+        if (!board.open) return;
+
+        const rights = board.rights || {};
+        document.getElementById("eb-title").textContent = tr("📖 留言簿");
+        const sub = [];
+        if (rights.can_post) {
+            sub.push(tr("留下給之後來的人看的話。每人最多 {count} 則。", { count: rights.per_user }));
+            if (rights.bridged) sub.push(tr("新留言也會貼到這個伺服器的 Discord 聊天頻道。"));
+        } else {
+            sub.push(tr("只有伺服器成員可以留言，訪客可以看。"));
+        }
+        document.getElementById("eb-sub").textContent = sub.join(" ");
+
+        const list = document.getElementById("eb-list");
+        list.textContent = "";
+        if (!board.notes.length) {
+            const empty = document.createElement("div");
+            empty.textContent = tr("還沒有人留言。");
+            empty.style.cssText = "font-size:12px;opacity:0.7;text-align:center;padding:16px 0";
+            list.appendChild(empty);
+        }
+        // 新的在上面
+        for (let i = board.notes.length - 1; i >= 0; i--) list.appendChild(noteCard(board.notes[i], rights));
+
+        document.getElementById("eb-compose").style.display = rights.can_post ? "block" : "none";
+        const input = document.getElementById("eb-input");
+        input.maxLength = Number(rights.max_length || 140);
+        input.placeholder = tr("寫點什麼…（Enter 送出）");
+        renderComposer();
+    }
+
     window.ExploreRooms = Object.freeze({
         setSpace,
         clear,
@@ -843,12 +1309,17 @@
         onSelfStood,
         onSeatError,
         onJoined,
+        onNotePosted,
+        onNoteRemoved,
+        onNoteError,
         closePanel,
+        closeBoard,
         isCapturingInput,
         objectAtCell,
         // 冒煙測試與除錯用：模擬點地圖上的一格
         tapCell: (x, y) => handleMapTap(Number(x), Number(y)),
         seatAt: (x, y) => Boolean(seatAt(Number(x), Number(y))),
+        boardAt: (x, y) => Boolean(boardAt(Number(x), Number(y))),
         snapshot: () => ({
             guildId: space.guildId,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
@@ -856,6 +1327,15 @@
             panelOpen,
             tool: tool ? { ...tool } : null,
             catalogLoaded: Boolean(catalog),
+            board: {
+                open: board.open,
+                notes: board.notes.map((note) => ({ ...note })),
+                rights: board.rights ? { ...board.rights } : null,
+                seen: board.seen,
+                unread: hasUnread(),
+                sending: board.sending,
+                status: board.status,
+            },
         }),
     });
 })();
