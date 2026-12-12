@@ -937,6 +937,7 @@
         socket.on('note_removed', (data) => roomsHook('onNoteRemoved', data));
         socket.on('note_error', (data) => roomsHook('onNoteError', data));
         socket.on('space_growth', (data) => roomsHook('onSpaceGrowth', data));
+        socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
 
         // Chat events
         socket.on('chat_message', (data) => {
@@ -1072,6 +1073,33 @@
         }
     }
 
+    /** 用 Discord 開外部連結（Discord 會先問使用者）；開發模式沒有 SDK 時用新分頁。只接受 http(s)。 */
+    function openExternalUrl(url) {
+        let parsed;
+        try {
+            parsed = new URL(String(url));
+        } catch (_) {
+            return;
+        }
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+        if (discordSdk && discordSdk.commands && typeof discordSdk.commands.openExternalLink === 'function') {
+            discordSdk.commands.openExternalLink({ url: parsed.href }).catch(e => {
+                console.warn('[Music] openExternalLink failed:', e);
+            });
+        } else {
+            window.open(parsed.href, '_blank', 'noopener,noreferrer');
+        }
+    }
+
+    /** 打開左下角的音樂播放器（只有和 Yee 在同一個語音頻道時才有）。 */
+    function openMusicPlayer() {
+        if (!_shouldShowMusicLauncher()) return false;
+        musicUiVisible = true;
+        fetchMusicState();
+        _updateMusicOverlay();
+        return true;
+    }
+
     function _musicLauncherIcon() {
         return musicState && musicState.thumbnail ? String(musicState.thumbnail) : '';
     }
@@ -1157,14 +1185,7 @@
         document.getElementById('emp-btn-rec').onclick = () => musicAction('recommend', 5);
         document.getElementById('emp-title').onclick = () => {
             if (!musicState || !musicState.playing || !musicState.url) return;
-            if (discordSdk && discordSdk.commands && typeof discordSdk.commands.openExternalLink === 'function') {
-                discordSdk.commands.openExternalLink({ url: musicState.url }).catch(e => {
-                    console.warn('[Music] openExternalLink failed:', e);
-                });
-            } else {
-                // Dev mode fallback
-                window.open(musicState.url, '_blank', 'noopener,noreferrer');
-            }
+            openExternalUrl(musicState.url);
         };
         document.getElementById('explore-music-toggle').onclick = () => {
             musicUiVisible = !musicUiVisible;
@@ -3603,6 +3624,12 @@
             _updateEditorToolbar();
         },
         layoutDock: () => _layoutLeftDock(),
+        // 自動風琴（ExploreRooms.js）：和 Yee 在這個伺服器的同一個語音頻道時，可以打開原本的播放器
+        canOpenMusicPlayer: (guildId) => Boolean(
+            _shouldShowMusicLauncher() && guildId != null && String(musicState.guild_id) === String(guildId)
+        ),
+        openMusicPlayer: () => openMusicPlayer(),
+        openLink: (url) => openExternalUrl(url),
     });
 
     // 不等引擎開機，現在就開始登入

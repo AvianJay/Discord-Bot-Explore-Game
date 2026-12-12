@@ -29,6 +29,11 @@
  * 還沒解鎖的家具有鎖頭、不能選；跨過門檻時房間裡每個人都會看到提示。
  * 沒有佈置權限的人，左下角同一個位置是 🌱 按鈕，打開成長卡片看進度
  * 和之後會解鎖的家具（只能看，不能擺）。
+ *
+ * 自動風琴：目錄裡 music: true 的家具。Yee 在這個伺服器的語音頻道播放音樂時，
+ * 風琴上方顯示曲名、飄出音符；面向它按確定鍵或點它，打開正在演奏的曲目卡片。
+ * 伺服器只把曲名送給看得到那個語音頻道的成員（space_music），其他人看到的是安靜的風琴。
+ * 和 Yee 在同一個語音頻道的人，卡片上可以直接打開原本的音樂播放器。
  */
 
 (() => {
@@ -116,6 +121,15 @@
         status: "", // 面板裡的錯誤訊息
     };
 
+    const jukebox = {
+        // 伺服器送來的 space_music，正在播放時才有：{ title, author, thumbnail, url, paused, radio }
+        song: null,
+        version: 0, // 曲目或暫停狀態改變時 +1，風琴上的曲名跟著重畫
+        open: false, // 曲目卡片
+    };
+    // 最近一次收到的 space_music。可能比空間資料早到，進空間時再拿來用：{ guildId, song }
+    let lastMusic = null;
+
     const bridge = () => window.DiscordExploreBridge || null;
 
     function hint(text) {
@@ -181,6 +195,7 @@
                 fh: Math.max(1, Number(entry.fh) || h),
                 seat: Boolean(entry.seat),
                 board: Boolean(entry.board),
+                music: Boolean(entry.music),
                 layers: normalizeLayers(entry.layers),
                 unlock: Math.max(0, Number(entry.unlock) || 0), // 小時；0 = 一開始就能擺
             });
@@ -385,6 +400,8 @@
         space.userId = userId != null ? String(userId) : null;
         space.version++;
         setBoard(data);
+        setSong(lastMusic && lastMusic.guildId === space.guildId ? lastMusic.song : null);
+        closeJukebox();
         if (!canDecorate()) closePanel();
         loadCatalog();
         refresh();
@@ -399,6 +416,8 @@
         space.growth = null;
         space.version++;
         setBoard(null);
+        setSong(null);
+        closeJukebox();
         closePanel();
         refresh();
     }
@@ -592,6 +611,7 @@
 
     function openBoard() {
         closePanel();
+        closeJukebox();
         board.open = true;
         board.status = "";
         markSeen();
@@ -673,30 +693,104 @@
         boardStatus(tr(NOTE_MESSAGES[data.code] || N_("留言沒有送出")));
     }
 
-    // 面向座位或留言簿按確定鍵
+    // --- 自動風琴 ---
+
+    const isJukeboxObject = (object) => Boolean(itemOf(object) && itemOf(object).music);
+
+    function hasJukebox() {
+        for (const object of space.objects.values()) if (isJukeboxObject(object)) return true;
+        return false;
+    }
+
+    function jukeboxAt(x, y) {
+        const object = objectAtCell(x, y);
+        return isJukeboxObject(object) ? object : null;
+    }
+
+    function normalizeSong(data) {
+        if (!data || !data.playing) return null;
+        return {
+            title: String(data.title || ""),
+            author: String(data.author || ""),
+            thumbnail: data.thumbnail ? String(data.thumbnail) : "",
+            url: data.url ? String(data.url) : "",
+            paused: Boolean(data.is_paused),
+            radio: Boolean(data.is_radio),
+        };
+    }
+
+    const songKey = (song) => (song ? [song.title, song.author, song.url].join("|") : "");
+
+    function setSong(song) {
+        jukebox.song = song;
+        jukebox.version++;
+        renderJukebox();
+    }
+
+    /** 伺服器送來的 space_music：Yee 在這個伺服器的語音頻道播放的音樂（看不到那個頻道的人只會收到 playing: false）。 */
+    function onSpaceMusic(data) {
+        if (!data || data.guild_id == null) return;
+        const song = normalizeSong(data);
+        lastMusic = { guildId: String(data.guild_id), song };
+        if (!isCurrent(data)) return;
+        const changed = Boolean(song && songKey(song) !== songKey(jukebox.song));
+        setSong(song);
+        if (changed && hasJukebox() && isSpaceActive() && !jukebox.open) {
+            hint(tr("🎵 自動風琴正在演奏：{title}", { title: song.title }));
+        }
+    }
+
+    function tryOpenJukebox(x, y) {
+        if (!isSpaceActive() || isCapturingInput() || !jukeboxAt(x, y)) return false;
+        openJukebox();
+        return true;
+    }
+
+    function openJukebox() {
+        closePanel();
+        closeBoard();
+        jukebox.open = true;
+        renderJukebox();
+    }
+
+    function closeJukebox() {
+        if (!jukebox.open) return;
+        jukebox.open = false;
+        renderJukebox();
+    }
+
+    /** 留言簿或曲目卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
+    const isModalOpen = () => board.open || jukebox.open;
+
+    function closeModal() {
+        closeBoard();
+        closeJukebox();
+    }
+
+    // 面向座位、留言簿或自動風琴按確定鍵
     const _Game_Player_triggerButtonAction = Game_Player.prototype.triggerButtonAction;
     Game_Player.prototype.triggerButtonAction = function () {
         if (_Game_Player_triggerButtonAction.call(this)) return true;
         if (!Input.isTriggered("ok")) return false;
         const x = $gameMap.roundXWithDirection(this.x, this.direction());
         const y = $gameMap.roundYWithDirection(this.y, this.direction());
-        return trySit(x, y) || tryOpenBoard(x, y);
+        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y);
     };
 
-    // 點座位或留言簿：走到旁邊、面向它時坐下或打開
+    // 點座位、留言簿或自動風琴：走到旁邊、面向它時坐下或打開
     const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
     Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
-        if (trySit(x2, y2) || tryOpenBoard(x2, y2)) {
+        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2)) {
             $gameTemp.clearDestination();
             return true;
         }
         return _Game_Player_triggerTouchActionD2.call(this, x2, y2);
     };
 
-    // 看留言簿時不走路
+    // 看留言簿或曲目卡片時不走路
     const _Game_Player_canMove = Game_Player.prototype.canMove;
     Game_Player.prototype.canMove = function () {
-        if (board.open) return false;
+        if (isModalOpen()) return false;
         return _Game_Player_canMove.call(this);
     };
 
@@ -729,7 +823,7 @@
     Game_Player.prototype.performTransfer = function () {
         if (this.isTransferring()) {
             clearSelfSeat();
-            closeBoard();
+            closeModal();
         }
         _Game_Player_performTransfer.call(this);
     };
@@ -819,6 +913,134 @@
 
     // --- 畫面 ---
 
+    const MUSIC_LABEL_WIDTH = 240;
+    const MUSIC_LABEL_HEIGHT = 26;
+    const NOTE_GLYPHS = ["♪", "♫"];
+    const NOTE_LIFE = 90; // 一個音符飄多久（影格）
+
+    /** 文字太長時從後面截掉、補上省略號，讓寬度不超過 maxWidth。 */
+    function fitText(bitmap, text, maxWidth) {
+        if (bitmap.measureTextWidth(text) <= maxWidth) return text;
+        let low = 0;
+        let high = text.length;
+        while (low < high) {
+            const mid = Math.ceil((low + high) / 2);
+            if (bitmap.measureTextWidth(text.slice(0, mid) + "…") <= maxWidth) low = mid;
+            else high = mid - 1;
+        }
+        return text.slice(0, low) + "…";
+    }
+
+    /** 自動風琴正在演奏：上方的曲名標籤與往上飄的音符。掛在風琴的家具圖上，跟著它排序與移動。 */
+    class Sprite_ExploreJukeboxMusic extends Sprite {
+        constructor(item) {
+            super();
+            this._top = -item.h * TILE + Math.min(0, itemBounds(item).top);
+            this._spread = Math.max(TILE / 2, (item.w * TILE) / 2 - 12);
+            this._version = -1;
+            this._nextNote = 0;
+            this._notes = [];
+            this._label = new Sprite(new Bitmap(MUSIC_LABEL_WIDTH, MUSIC_LABEL_HEIGHT));
+            this._label.anchor.x = 0.5;
+            this._label.anchor.y = 1;
+            this._label.y = this._top - 2;
+            this.addChild(this._label);
+        }
+
+        update() {
+            super.update();
+            if (this._version !== jukebox.version) {
+                this._version = jukebox.version;
+                this.redrawLabel();
+            }
+            const song = jukebox.song;
+            if (song && !song.paused && Graphics.frameCount >= this._nextNote) {
+                this.addNote();
+                this._nextNote = Graphics.frameCount + 36 + Math.randomInt(30);
+            }
+            this.updateNotes();
+        }
+
+        redrawLabel() {
+            const song = jukebox.song;
+            const bitmap = this._label.bitmap;
+            bitmap.clear();
+            this._label.visible = Boolean(song);
+            if (!song) return;
+            bitmap.fontSize = 14;
+            bitmap.outlineWidth = 3;
+            bitmap.outlineColor = "rgba(0,0,0,0.6)";
+            bitmap.textColor = song.paused ? "#d9cbb0" : "#ffe7a8";
+            const icon = song.paused ? "⏸" : song.radio ? "📻" : "♪";
+            const text = fitText(bitmap, `${icon} ${song.title || tr("（沒有曲名）")}`, MUSIC_LABEL_WIDTH - 20);
+            const width = Math.min(MUSIC_LABEL_WIDTH, Math.ceil(bitmap.measureTextWidth(text)) + 20);
+            const context = bitmap.context;
+            const x = (MUSIC_LABEL_WIDTH - width) / 2;
+            context.save();
+            context.fillStyle = "rgba(40,22,8,0.72)";
+            context.beginPath();
+            if (typeof context.roundRect === "function") context.roundRect(x, 1, width, MUSIC_LABEL_HEIGHT - 2, 9);
+            else context.rect(x, 1, width, MUSIC_LABEL_HEIGHT - 2);
+            context.fill();
+            context.restore();
+            bitmap.drawText(text, 0, 0, MUSIC_LABEL_WIDTH, MUSIC_LABEL_HEIGHT, "center");
+        }
+
+        addNote() {
+            const bitmaps = noteBitmaps();
+            const note = new Sprite(bitmaps[Math.randomInt(bitmaps.length)]);
+            note.anchor.x = 0.5;
+            note.anchor.y = 0.5;
+            note._baseX = Math.round((Math.random() * 2 - 1) * this._spread);
+            note._phase = Math.random() * Math.PI * 2;
+            note._life = 0;
+            note.x = note._baseX;
+            note.y = this._top + 14;
+            this._notes.push(note);
+            this.addChildAt(note, 0); // 在曲名標籤後面
+        }
+
+        updateNotes() {
+            for (const note of this._notes) {
+                note._life++;
+                const t = note._life / NOTE_LIFE;
+                note.x = note._baseX + Math.sin(note._phase + note._life / 9) * 5;
+                note.y -= 0.5;
+                note.opacity = Math.round(255 * Math.min(1, (1 - t) * 2.5, note._life / 8));
+                note.scale.x = note.scale.y = 0.75 + 0.25 * Math.min(1, note._life / 15);
+            }
+            const finished = this._notes.filter((note) => note._life >= NOTE_LIFE);
+            if (!finished.length) return;
+            for (const note of finished) this.removeChild(note);
+            this._notes = this._notes.filter((note) => note._life < NOTE_LIFE);
+        }
+
+        /** 曲名標籤的圖是自己的，不用時要釋放；音符的圖是共用的，不釋放。 */
+        dispose() {
+            if (this._label.bitmap) this._label.bitmap.destroy();
+            this._label.bitmap = null;
+        }
+    }
+
+    // 音符圖（兩種符號 × 兩種顏色），所有風琴共用，第一次用到時才畫
+    let sharedNoteBitmaps = null;
+    function noteBitmaps() {
+        if (sharedNoteBitmaps) return sharedNoteBitmaps;
+        sharedNoteBitmaps = [];
+        for (const glyph of NOTE_GLYPHS) {
+            for (const color of ["#ffd56b", "#ffe9b0"]) {
+                const bitmap = new Bitmap(28, 28);
+                bitmap.fontSize = 20;
+                bitmap.outlineWidth = 3;
+                bitmap.outlineColor = "rgba(60,30,0,0.55)";
+                bitmap.textColor = color;
+                bitmap.drawText(glyph, 0, 0, 28, 28, "center");
+                sharedNoteBitmaps.push(bitmap);
+            }
+        }
+        return sharedNoteBitmaps;
+    }
+
     class Sprite_ExploreFurniture extends Sprite {
         constructor(object, item) {
             super();
@@ -829,6 +1051,7 @@
             this._item = null;
             this._layerSprites = [];
             this._badge = null;
+            this._music = null;
             this.setItem(object, item);
         }
 
@@ -840,6 +1063,7 @@
             this._layerSprites = [];
             if (this._badge) this.removeChild(this._badge);
             this._badge = null;
+            this.disposeMusic();
             if (!item) {
                 this.bitmap = null;
                 return;
@@ -865,10 +1089,21 @@
                 this._badge = badge;
                 this.addChild(badge);
             }
+            if (item.music && this.showsBadge()) {
+                this._music = new Sprite_ExploreJukeboxMusic(item);
+                this.addChild(this._music);
+            }
         }
 
         showsBadge() {
             return true;
+        }
+
+        disposeMusic() {
+            if (!this._music) return;
+            this._music.dispose();
+            this.removeChild(this._music);
+            this._music = null;
         }
 
         update() {
@@ -934,7 +1169,10 @@
         const version = isSpaceActive() ? space.version : -1;
         if (version === this._exploreFurnitureVersion) return;
         this._exploreFurnitureVersion = version;
-        for (const sprite of this._exploreFurnitureSprites) this._tilemap.removeChild(sprite);
+        for (const sprite of this._exploreFurnitureSprites) {
+            this._tilemap.removeChild(sprite);
+            sprite.disposeMusic();
+        }
         this._exploreFurnitureSprites = [];
         if (version < 0) return;
         for (const object of space.objects.values()) {
@@ -966,7 +1204,7 @@
 
     const _Scene_Map_processMapTouch = Scene_Map.prototype.processMapTouch;
     Scene_Map.prototype.processMapTouch = function () {
-        if (board.open) {
+        if (isModalOpen()) {
             $gameTemp.clearDestination();
             return;
         }
@@ -982,9 +1220,9 @@
 
     const _Scene_Map_isMenuCalled = Scene_Map.prototype.isMenuCalled;
     Scene_Map.prototype.isMenuCalled = function () {
-        // 看留言簿時取消鍵是「關掉留言簿」
-        if (board.open) {
-            if (Input.isTriggered("cancel") || TouchInput.isCancelled()) closeBoard();
+        // 看留言簿或曲目卡片時，取消鍵是「關掉它」
+        if (isModalOpen()) {
+            if (Input.isTriggered("cancel") || TouchInput.isCancelled()) closeModal();
             return false;
         }
         // 佈置時右鍵是「取消選取」，不是開選單
@@ -1529,6 +1767,118 @@
         renderComposer();
     }
 
+    // --- 自動風琴的曲目卡片（DOM，畫面中央；背景點一下就關掉） ---
+
+    function ensureJukeboxCard() {
+        let shell = document.getElementById("explore-jukebox-shell");
+        if (shell) return shell;
+        shell = document.createElement("div");
+        shell.id = "explore-jukebox-shell";
+        shell.style.cssText = "position:fixed;inset:0;z-index:9998;display:none;font-family:sans-serif";
+        shell.innerHTML = `
+<div id="ej-backdrop" style="position:absolute;inset:0;background:rgba(0,0,0,0.35)"></div>
+<div id="ej-panel" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:320px;max-width:calc(100vw - 32px);background:linear-gradient(135deg, rgba(46,26,12,0.97), rgba(96,56,22,0.95));color:#fff;border-radius:16px;padding:14px;box-shadow:0 18px 38px rgba(0,0,0,0.45);border:1px solid rgba(255,214,140,0.22);box-sizing:border-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <span id="ej-title" style="font-weight:700;font-size:15px"></span>
+    <button id="ej-close" style="${BUTTON_STYLE};font-size:14px;padding:2px 9px">✕</button>
+  </div>
+  <div id="ej-song" style="display:none;gap:10px;align-items:center;margin-top:12px">
+    <div style="width:56px;height:56px;border-radius:10px;flex:none;background:rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;overflow:hidden">
+      <img id="ej-thumb" alt="" style="width:100%;height:100%;object-fit:cover;display:none">
+      <span id="ej-thumb-icon" style="font-size:24px">🎵</span>
+    </div>
+    <div style="min-width:0;flex:1">
+      <div id="ej-song-title" style="font-weight:700;font-size:14px;line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word"></div>
+      <div id="ej-song-author" style="font-size:12px;opacity:0.75;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+      <div id="ej-song-status" style="font-size:11px;margin-top:4px;color:#ffd98a"></div>
+    </div>
+  </div>
+  <div id="ej-about" style="font-size:12px;opacity:0.8;line-height:1.55;margin-top:12px"></div>
+  <div id="ej-actions" style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px"></div>
+</div>`;
+        document.body.appendChild(shell);
+        shieldFromGame(shell);
+        document.getElementById("ej-backdrop").onclick = () => closeJukebox();
+        document.getElementById("ej-close").onclick = () => closeJukebox();
+        const thumb = document.getElementById("ej-thumb");
+        thumb.onerror = () => {
+            thumb.style.display = "none";
+            document.getElementById("ej-thumb-icon").style.display = "inline";
+        };
+        // 選單被停用時 isMenuCalled 不會被呼叫，Esc 也要能關
+        document.addEventListener("keydown", (event) => {
+            if (jukebox.open && event.key === "Escape") {
+                closeJukebox();
+                Input.clear();
+            }
+        });
+        return shell;
+    }
+
+    /** 和 Yee 在同一個語音頻道（就是這個伺服器的）：可以打開原本的音樂播放器。 */
+    function canOpenPlayer() {
+        const b = bridge();
+        return Boolean(b && typeof b.canOpenMusicPlayer === "function" && b.canOpenMusicPlayer(space.guildId));
+    }
+
+    function jukeboxButton(label, onClick) {
+        const button = document.createElement("button");
+        button.textContent = label;
+        button.style.cssText = `${BUTTON_STYLE};font-size:13px;padding:5px 12px;background:rgba(255,214,140,0.28)`;
+        button.onclick = onClick;
+        return button;
+    }
+
+    function renderJukebox() {
+        if (!jukebox.open && !document.getElementById("explore-jukebox-shell")) return;
+        const shell = ensureJukeboxCard();
+        shell.style.display = jukebox.open ? "block" : "none";
+        if (!jukebox.open) return;
+
+        const song = jukebox.song;
+        document.getElementById("ej-title").textContent = tr("🎵 自動風琴");
+        document.getElementById("ej-song").style.display = song ? "flex" : "none";
+        const actions = document.getElementById("ej-actions");
+        actions.textContent = "";
+        const about = document.getElementById("ej-about");
+        if (!song) {
+            about.textContent = tr("Yee 在這個伺服器的語音頻道播放音樂時，風琴會跟著演奏，曲名會顯示在上面。");
+            return;
+        }
+
+        const thumb = document.getElementById("ej-thumb");
+        const thumbIcon = document.getElementById("ej-thumb-icon");
+        thumbIcon.textContent = song.radio ? "📻" : "🎵";
+        if (song.thumbnail) {
+            if (thumb.getAttribute("src") !== song.thumbnail) thumb.src = song.thumbnail;
+            thumb.style.display = "block";
+            thumbIcon.style.display = "none";
+        } else {
+            thumb.removeAttribute("src");
+            thumb.style.display = "none";
+            thumbIcon.style.display = "inline";
+        }
+        document.getElementById("ej-song-title").textContent = song.title || tr("（沒有曲名）");
+        document.getElementById("ej-song-author").textContent = song.author;
+        document.getElementById("ej-song-status").textContent = song.paused
+            ? tr("⏸ 暫停中")
+            : song.radio ? tr("📻 電台播放中") : tr("♪ 演奏中");
+
+        const b = bridge();
+        if (canOpenPlayer()) {
+            about.textContent = tr("你和 Yee 在同一個語音頻道，可以用播放器暫停、跳過或推薦歌曲。");
+            actions.appendChild(jukeboxButton(tr("🎛️ 打開播放器"), () => {
+                closeJukebox();
+                if (b && typeof b.openMusicPlayer === "function") b.openMusicPlayer();
+            }));
+        } else {
+            about.textContent = tr("加入 Yee 所在的語音頻道，就能一起聽，也能用播放器控制。");
+        }
+        if (song.url && b && typeof b.openLink === "function") {
+            actions.appendChild(jukeboxButton(tr("🔗 開啟連結"), () => b.openLink(song.url)));
+        }
+    }
+
     window.ExploreRooms = Object.freeze({
         setSpace,
         clear,
@@ -1545,14 +1895,17 @@
         onNoteRemoved,
         onNoteError,
         onSpaceGrowth,
+        onSpaceMusic,
         closePanel,
         closeBoard,
+        closeJukebox,
         isCapturingInput,
         objectAtCell,
         // 冒煙測試與除錯用：模擬點地圖上的一格
         tapCell: (x, y) => handleMapTap(Number(x), Number(y)),
         seatAt: (x, y) => Boolean(seatAt(Number(x), Number(y))),
         boardAt: (x, y) => Boolean(boardAt(Number(x), Number(y))),
+        jukeboxAt: (x, y) => Boolean(jukeboxAt(Number(x), Number(y))),
         snapshot: () => ({
             guildId: space.guildId,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
@@ -1570,6 +1923,10 @@
                 unread: hasUnread(),
                 sending: board.sending,
                 status: board.status,
+            },
+            jukebox: {
+                open: jukebox.open,
+                song: jukebox.song ? { ...jukebox.song } : null,
             },
         }),
     });
