@@ -986,7 +986,6 @@
         }
     }
 
-    /** 留言簿、曲目卡片或門牌卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
     /** (x, y) 上的掛畫（看佔地格）。 */
     function paintingAt(x, y) {
         const object = objectAtCell(x, y);
@@ -1005,6 +1004,7 @@
         return true;
     }
 
+    /** 留言簿、曲目卡片或門牌卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
     const isModalOpen = () => board.open || jukebox.open || doorCard.open;
 
     function closeModal() {
