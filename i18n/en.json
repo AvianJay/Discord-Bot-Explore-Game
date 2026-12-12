@@ -629,5 +629,21 @@
   "暫時離開": "Away for a bit",
   "還沒有設定": "Not set",
   "清除狀態": "Clear status",
-  "自訂狀態（{max} 字內），按 Enter": "Custom status (up to {max} characters), press Enter"
+  "自訂狀態（{max} 字內），按 Enter": "Custom status (up to {max} characters), press Enter",
+  "前往 {name}…": "Heading to {name}…",
+  "現在沒有別人的公開空間可以逛。": "There are no other public spaces to visit right now.",
+  "沒有找到可以去的地方，請再試一次": "Couldn't find a place to go. Please try again.",
+  "🟢 {count} 人在裡面": "🟢 Inside now: {count}",
+  "🌱 一起待了 {count} 小時": "🌱 Together: {count}h",
+  "👣 7 天內 {count} 位來過": "👣 Last 7 days: {count}",
+  "你的伺服器": "Your server",
+  "你在這裡": "You're here",
+  "前往": "Visit",
+  "🏙️ 公開空間": "🏙️ Public spaces",
+  "逛逛其他伺服器的客廳": "Drop by other servers' living rooms",
+  "找地方中…": "Finding a place…",
+  "🎲 隨便逛逛": "🎲 Surprise me",
+  "讀不到目錄，請稍後再試。": "Couldn't load the list. Please try again later.",
+  "還沒有公開的空間。管理員可以用 /探索設定 隱私 把自己的空間設成公開。": "No public spaces yet. Admins can make their space public with /explore-settings privacy.",
+  "只列出公開、而且不用先加入伺服器的空間。到別人的空間是訪客：可以逛、坐、摸吉祥物，不能佈置。": "Only public spaces that don't require joining the server are listed. In someone else's space you're a visitor: you can look around, sit and pet the mascot, but not decorate."
 }
