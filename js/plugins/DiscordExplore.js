@@ -106,6 +106,17 @@
     };
     const N_ = (source) => source; // 只做標記；實際顯示時再用 tr() 翻譯
 
+    /**
+     * 只建一次的面板（聊天室、地圖編輯器）把原文放在 data-i18n／data-i18n-placeholder／data-i18n-title，
+     * 由這裡填入目前語言的文字。登入後語言才確定，那時候面板可能已經建好了，要再呼叫一次。
+     */
+    function applyStaticText(root) {
+        if (!root) return;
+        for (const el of root.querySelectorAll('[data-i18n]')) el.textContent = tr(el.dataset.i18n);
+        for (const el of root.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = tr(el.dataset.i18nPlaceholder);
+        for (const el of root.querySelectorAll('[data-i18n-title]')) el.title = tr(el.dataset.i18nTitle);
+    }
+
     const MAP_PRESENCE_NAMES = Object.freeze({
         1: N_("探索大廳"),
         2: N_("伺服器空間"),
@@ -159,6 +170,8 @@
     let currentGuildName = null;
     let currentGuildIcon = null;
     let lastActivitySignature = null;
+    // Discord 用戶端的 authenticate 完成前，setActivity 會被拒絕（實測錯誤碼 5012）
+    let rpcAuthenticated = false;
 
     // Music player state
     let musicState = null;       // null | {title, author, thumbnail, url, current, playing, is_radio, is_paused, available}
@@ -501,6 +514,8 @@
         connectSocket();
         await discordSdk.commands.authenticate({ access_token: auth.token });
         markLogin("login_rpc");
+        rpcAuthenticated = true;
+        refreshActivityForCurrentMap(); // 驗證前換過地圖的話，那次的狀態沒有送出去
         setupLayoutSupport();
         return session;
     }
@@ -560,6 +575,8 @@
 
         try {
             await localeReady;
+            // 聊天室與地圖編輯器可能在語言確定前就建好了（Socket 比字串表早到），換成玩家的語言
+            applyStaticText(document);
             loadStoryFlags(session);
             ensureMusicStatePolling();
             fetchMusicState();
@@ -585,6 +602,7 @@
     async function setActivity(details, placeName, placeIcon, state = tr("探索空間")) {
         // Avoid SDK validation errors if SDK isn't ready yet or if RPC rejects the payload.
         if (!discordSdk || !discordSdk.commands || typeof discordSdk.commands.setActivity !== "function") return;
+        if (!rpcAuthenticated) return; // 驗證完成後會再呼叫一次
 
         const activitySignature = JSON.stringify([details, state, placeName, placeIcon]);
         if (activitySignature === lastActivitySignature) return;
@@ -1338,20 +1356,21 @@
         shell.innerHTML = `
 <div id="explore-chat-panel" style="position:absolute;left:64px;bottom:0;width:340px;max-width:calc(100vw - 96px);background:linear-gradient(135deg, rgba(12,18,30,0.96), rgba(27,38,60,0.92));color:#fff;border-radius:18px;padding:12px;box-shadow:0 18px 38px rgba(0,0,0,0.42);backdrop-filter:blur(10px);transform:translateX(-12px);opacity:0;transition:transform 220ms ease, opacity 220ms ease;pointer-events:none;border:1px solid rgba(255,255,255,0.09)">
   <div style="font-weight:700;font-size:13px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center">
-    <span>${tr("💬 聊天室")}</span>
+    <span data-i18n="${N_("💬 聊天室")}"></span>
     <span id="ec-room" style="opacity:0.6;font-size:11px;font-weight:400"></span>
   </div>
   <div id="ec-messages" style="height:200px;overflow-y:auto;font-size:13px;line-height:1.5;display:flex;flex-direction:column;gap:4px;margin-bottom:8px;scrollbar-width:thin"></div>
   <div id="ec-emotes" style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap"></div>
   <div style="display:flex;gap:6px">
-    <input id="ec-input" type="text" maxlength="200" placeholder="${tr("說點什麼...")}" style="flex:1;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:7px 10px;font-size:13px;outline:none"/>
-    <button id="ec-send" style="background:rgba(92,169,255,0.35);border:none;color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer;font-size:13px">${tr("送出")}</button>
+    <input id="ec-input" type="text" maxlength="200" data-i18n-placeholder="${N_("說點什麼...")}" style="flex:1;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:7px 10px;font-size:13px;outline:none"/>
+    <button id="ec-send" style="background:rgba(92,169,255,0.35);border:none;color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer;font-size:13px" data-i18n="${N_("送出")}"></button>
   </div>
 </div>
-<button id="explore-chat-toggle" title="${tr("聊天室")}" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(92,255,169,0.26));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease">
+<button id="explore-chat-toggle" data-i18n-title="${N_("聊天室")}" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(92,255,169,0.26));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease">
   <span style="position:relative;font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,0.35)">💬</span>
   <span id="ec-badge" style="position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;border-radius:9px;background:#ff4d5e;color:#fff;font-size:11px;font-weight:700;display:none;align-items:center;justify-content:center;padding:0 4px">0</span>
 </button>`;
+        applyStaticText(shell);
         document.body.appendChild(shell);
         _preventFocusSteal(shell);
 
@@ -3418,24 +3437,25 @@
         shell.innerHTML = `
 <div id="ee-panel" style="position:absolute;left:64px;bottom:0;transform:translateX(-12px);opacity:0;transition:transform 220ms ease, opacity 220ms ease;pointer-events:none;background:linear-gradient(135deg, rgba(30,18,12,0.96), rgba(60,38,27,0.93));color:#fff;border-radius:16px;padding:12px;box-shadow:0 18px 38px rgba(0,0,0,0.42);border:1px solid rgba(255,255,255,0.1);width:308px;max-width:calc(100vw - 96px)">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-    <span style="font-weight:700;font-size:13px">${tr("🛠️ 地圖編輯")}</span>
-    <span style="font-size:11px;opacity:0.6">${tr("左鍵放置 / 右鍵吸取 / 1-4 圖層")}</span>
+    <span style="font-weight:700;font-size:13px" data-i18n="${N_("🛠️ 地圖編輯")}"></span>
+    <span style="font-size:11px;opacity:0.6" data-i18n="${N_("左鍵放置 / 右鍵吸取 / 1-4 圖層")}"></span>
   </div>
   <div style="display:flex;gap:4px;align-items:center;margin-bottom:8px">
-    <span style="font-size:12px;opacity:0.75">${tr("圖層")}</span>
+    <span style="font-size:12px;opacity:0.75" data-i18n="${N_("圖層")}"></span>
     <div id="ee-layers" style="display:flex;gap:4px"></div>
     <span style="flex:1"></span>
-    <button id="ee-eraser" style="background:rgba(255,255,255,0.12);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px">${tr("🧽 橡皮擦")}</button>
+    <button id="ee-eraser" style="background:rgba(255,255,255,0.12);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px" data-i18n="${N_("🧽 橡皮擦")}"></button>
   </div>
   <div id="ee-tabs" style="display:flex;gap:4px;margin-bottom:6px"></div>
   <div style="max-height:280px;overflow-y:auto;border-radius:8px;scrollbar-width:thin">
     <canvas id="ee-palette" style="display:block;cursor:pointer;image-rendering:pixelated"></canvas>
   </div>
-  <div style="font-size:11px;opacity:0.7;margin-top:6px">${tr("目前 Tile:")} <span id="ee-tile" style="font-weight:700">0</span></div>
+  <div style="font-size:11px;opacity:0.7;margin-top:6px"><span data-i18n="${N_("目前 Tile:")}"></span> <span id="ee-tile" style="font-weight:700">0</span></div>
 </div>
-<button id="ee-launcher" title="${tr("地圖編輯")}" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(255,170,64,0.28));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease, background 220ms ease">
+<button id="ee-launcher" data-i18n-title="${N_("地圖編輯")}" style="position:absolute;left:0;bottom:0;width:52px;height:52px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:linear-gradient(135deg, rgba(255,255,255,0.2), rgba(255,170,64,0.28));box-shadow:0 14px 28px rgba(0,0,0,0.3);cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:0;transition:transform 220ms ease, background 220ms ease">
   <span style="font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,0.35)">🛠️</span>
 </button>`;
+        applyStaticText(shell);
         document.body.appendChild(shell);
         _preventFocusSteal(shell);
 

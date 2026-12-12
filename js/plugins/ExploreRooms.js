@@ -1758,10 +1758,11 @@
         context.fill();
         context.restore();
 
+        // 遊戲畫面在 Discord 裡會縮小（桌面版約 0.8 倍），字要比卡片大才看得清楚
         bitmap.outlineWidth = 0;
-        bitmap.fontSize = 11;
+        bitmap.fontSize = 12;
         bitmap.textColor = "#b9d4e6";
-        bitmap.drawText(tr("🔊 語音頻道"), left + 17, top + 3, boardWidth - 22, 16, "left");
+        bitmap.drawText(tr("🔊 語音頻道"), left + 17, top + 2, boardWidth - 22, 16, "left");
         let text;
         let color = "#ffffff";
         if (!info) {
@@ -1779,9 +1780,9 @@
             text = tr("沒有人");
             color = "#9aa9b3";
         }
-        bitmap.fontSize = 14;
+        bitmap.fontSize = 18;
         bitmap.textColor = color;
-        bitmap.drawText(text, left + 5, top + 17, boardWidth - 10, 20, "center");
+        bitmap.drawText(text, left + 5, top + 16, boardWidth - 10, 22, "center");
         bitmap.baseTexture.update();
     }
 
@@ -2011,6 +2012,17 @@
             return;
         }
         if (!isCapturingInput()) {
+            // 牆上的語音看板、門牌、掛畫：點一下就打開，不用走過去。
+            // 下面那排可能被圖塊編輯器畫的東西擋住，走不到就永遠打不開（實測遇到）
+            if (TouchInput.isTriggered() && !this.isAnyButtonPressed()) {
+                const x = $gameMap.canvasToMapX(TouchInput.x);
+                const y = $gameMap.canvasToMapY(TouchInput.y);
+                if (tryOpenVoiceBoard(x, y) || tryOpenDoorPlate(x, y) || tryLookAtPainting(x, y)) {
+                    $gameTemp.clearDestination();
+                    this._touchCount = 0;
+                    return;
+                }
+            }
             _Scene_Map_processMapTouch.call(this);
             return;
         }
