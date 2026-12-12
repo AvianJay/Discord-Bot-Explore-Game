@@ -9,8 +9,11 @@
  * @help
  * 家具目錄在 data/ExploreFurniture.json，後端用同一份檔案驗證擺放。
  * DiscordExplore.js 透過 window.ExploreRooms 把空間資料與 Socket 事件交給這裡，
- * 這裡再透過 DiscordExploreBridge.emit 送出擺放、收回與設定。
+ * 這裡再透過 DiscordExploreBridge.emit 送出擺放、移動、收回與設定。
  * 必須排在 DiscordExplore 之後載入。
+ *
+ * 移動：佈置面板的「✋ 移動」先點要搬的物件（管理員可以搬任何物件，其他人只能搬自己放的），
+ * 再點新的位置；規則和擺放一樣，只是不算它自己原本佔的格子。坐在上面的人會站起來。
  *
  * 家具畫在 tilemap 上（和角色一起依 y 排序），不是地圖事件；
  * 佔地格會擋住玩家與地圖事件，物件剛好放在腳下時不會把人卡住。
@@ -77,7 +80,7 @@
         member_limit: N_("你能擺放的數量已達上限，先收回一些吧"),
         unknown_item: N_("找不到這個家具"),
         not_found: N_("這個物件已經不在了"),
-        not_owner: N_("只能收回自己放的物件"),
+        not_owner: N_("只能收回或移動自己放的物件"),
         locked: N_("這件家具還沒解鎖"),
         not_wall: N_("掛畫只能掛在牆面上"),
         unknown_emoji: N_("找不到這個表情符號，可能已經被刪掉了"),
@@ -354,12 +357,17 @@
         return [2, 4, 6, 8].some((d) => $gameMap.isPassable(x, y + 1, d));
     }
 
-    function placementProblem(item, x, y) {
+    /** 擺放（或把 ignore 這件移過去）時的問題；沒問題時回傳 null。 */
+    function placementProblem(item, x, y, ignore = null) {
+        const taken = (cx, cy) => {
+            const other = objectAtCell(cx, cy);
+            return Boolean(other && other !== ignore);
+        };
         if (item.wall) {
             for (const [cx, cy] of footprint(item, x, y)) {
                 if (!$gameMap.isValid(cx, cy)) return "out_of_bounds";
                 if (RESERVED_CELLS.has(`${cx},${cy}`)) return "reserved";
-                if (objectAtCell(cx, cy)) return "occupied";
+                if (taken(cx, cy)) return "occupied";
                 if (!isWallFace(cx, cy)) return "not_wall";
             }
             return null;
@@ -367,7 +375,7 @@
         for (const [cx, cy] of footprint(item, x, y)) {
             if (!$gameMap.isValid(cx, cy)) return "out_of_bounds";
             if (RESERVED_CELLS.has(`${cx},${cy}`)) return "reserved";
-            if (objectAtCell(cx, cy)) return "occupied";
+            if (taken(cx, cy)) return "occupied";
             if (![2, 4, 6, 8].some((d) => $gameMap.isPassable(cx, cy, d))) return "blocked";
             if ($gameMap.eventsXy(cx, cy).length > 0) return "blocked";
             if ($gamePlayer && $gamePlayer.pos(cx, cy)) return "player";
@@ -511,8 +519,18 @@
         renderPanel();
     }
 
+    function onMoved(data) {
+        if (!isCurrent(data) || !data.object) return;
+        const object = normalizeObject(data.object);
+        space.objects.set(object.id, object);
+        space.version++;
+        renderPanel();
+    }
+
     function onRemoved(data) {
         if (!isCurrent(data)) return;
+        // 正要搬的東西被別人收走了：回到「選要移動的物件」
+        if (tool && tool.type === "move" && tool.objectId === Number(data.id)) tool = { type: "move" };
         if (space.objects.delete(Number(data.id))) {
             space.version++;
             renderPanel();
@@ -1100,6 +1118,10 @@
 
     function handleMapTap(tx, ty) {
         if (!tool || !isSpaceActive() || !canDecorate()) return;
+        if (tool.type === "move") {
+            handleMoveTap(tx, ty);
+            return;
+        }
         if (tool.type === "remove") {
             const object = objectAtPoint(tx, ty);
             if (!object) return;
@@ -1140,19 +1162,61 @@
         emit("object_place", payload);
     }
 
+    /**
+     * 移動工具：先點要搬的物件（管理員可以搬任何物件，其他人只能搬自己的），再點新的位置。
+     * 點回原本的位置等於放回去；等伺服器廣播 object_moved 才真的移過去。
+     */
+    function handleMoveTap(tx, ty) {
+        const carried = tool.objectId != null ? space.objects.get(tool.objectId) : null;
+        if (!carried) {
+            const object = objectAtPoint(tx, ty);
+            if (!object || !itemOf(object)) return;
+            if (!canRemove(object)) {
+                hint(tr(MESSAGES.not_owner));
+                return;
+            }
+            selectTool({ type: "move", objectId: object.id, itemId: object.item_id, emoji: object.emoji || null });
+            return;
+        }
+        const item = itemOf(carried);
+        if (!item) {
+            selectTool({ type: "move" });
+            return;
+        }
+        const anchor = anchorForTap(item, tx, ty);
+        if (anchor.x === carried.x && anchor.y === carried.y) {
+            selectTool({ type: "move" });
+            return;
+        }
+        const problem = placementProblem(item, anchor.x, anchor.y, carried);
+        if (problem) {
+            hint(tr(MESSAGES[problem]));
+            return;
+        }
+        emit("object_move", { id: carried.id, x: anchor.x, y: anchor.y });
+        selectTool({ type: "move" });
+    }
+
     function selectTool(next) {
         tool = next;
         renderPanel();
     }
 
+    /** 正在搬的物件（移動工具選好之後）；沒有時是 null。 */
+    function carriedObject() {
+        return tool && tool.type === "move" && tool.objectId != null ? space.objects.get(tool.objectId) || null : null;
+    }
+
     function ghostTarget() {
-        if (!panelOpen || !tool || tool.type !== "place" || !mouse || !isSpaceActive()) return null;
-        const item = catalog.items.get(tool.itemId);
+        if (!panelOpen || !tool || !mouse || !isSpaceActive()) return null;
+        const carried = carriedObject();
+        if (tool.type !== "place" && !carried) return null;
+        const item = carried ? itemOf(carried) : catalog.items.get(tool.itemId);
         if (!item) return null;
         const anchor = anchorForTap(item, $gameMap.canvasToMapX(mouse.x), $gameMap.canvasToMapY(mouse.y));
         return {
-            x: anchor.x, y: anchor.y, item, problem: placementProblem(item, anchor.x, anchor.y),
-            emoji: tool.emoji || null,
+            x: anchor.x, y: anchor.y, item, problem: placementProblem(item, anchor.x, anchor.y, carried),
+            emoji: (carried ? carried.emoji : tool.emoji) || null,
         };
     }
 
@@ -1544,6 +1608,11 @@
             return true;
         }
 
+        /** 正在被搬的物件畫淡一點，看得出是哪一件。 */
+        restingOpacity() {
+            return this._object && carriedObject() === this._object ? 90 : 255;
+        }
+
         /** 掛在牆上的畫在角色下面（z 1），其他家具和角色同一層、依 y 排前後。 */
         layerZ(item) {
             return item.wall ? 1 : 3;
@@ -1582,6 +1651,7 @@
             // 圖的底邊貼齊佔地的底邊、左右置中
             this.x = Math.round($gameMap.adjustX(object.x + item.fw / 2) * tw);
             this.y = Math.round($gameMap.adjustY(object.y + item.fh) * th);
+            this.opacity = this.restingOpacity();
             if (this._badge) {
                 this._badge.visible = hasUnread();
                 this._badge.y = this._badgeY + Math.round(Math.sin(Graphics.frameCount / 14) * 2);
@@ -1599,6 +1669,10 @@
 
         showsBadge() {
             return false;
+        }
+
+        restingOpacity() {
+            return 150;
         }
 
         layerZ() {
@@ -1752,7 +1826,8 @@
   </div>
   <div style="display:flex;gap:4px;align-items:center;margin-bottom:8px">
     <div id="ed-tabs" style="display:flex;gap:4px;flex:1;min-width:0"></div>
-    <button id="ed-remove" style="${BUTTON_STYLE}"></button>
+    <button id="ed-move" style="${BUTTON_STYLE};padding:4px 8px"></button>
+    <button id="ed-remove" style="${BUTTON_STYLE};padding:4px 8px"></button>
   </div>
   <div id="ed-grid" style="display:grid;grid-template-columns:repeat(5, 1fr);gap:6px;max-height:212px;overflow-y:auto;scrollbar-width:thin"></div>
   <div id="ed-tool" style="font-size:11px;opacity:0.8;margin-top:8px;min-height:15px"></div>
@@ -1771,6 +1846,10 @@
         document.getElementById("ed-remove").onclick = () => {
             closeEmojiPicker();
             selectTool(tool && tool.type === "remove" ? null : { type: "remove" });
+        };
+        document.getElementById("ed-move").onclick = () => {
+            closeEmojiPicker();
+            selectTool(tool && tool.type === "move" ? null : { type: "move" });
         };
         document.getElementById("ed-member").onchange = (event) => {
             emit("decor_settings", { member_decor: Boolean(event.target.checked) });
@@ -2011,9 +2090,18 @@
         const removing = Boolean(tool && tool.type === "remove");
         remove.textContent = tr("🧹 收回");
         remove.style.background = removing ? "rgba(255,120,92,0.5)" : "rgba(255,255,255,0.12)";
+        const move = document.getElementById("ed-move");
+        const moving = Boolean(tool && tool.type === "move");
+        move.textContent = tr("✋ 移動");
+        move.style.background = moving ? "rgba(120,180,255,0.5)" : "rgba(255,255,255,0.12)";
+        const carried = carriedObject();
 
         let status = tr("選一件家具開始擺放");
         if (removing) status = tr("點一下要收回的物件");
+        else if (carried) {
+            const item = itemOf(carried);
+            status = tr("移動：{name}（點新的位置，點原位放回）", { name: item ? tr(item.name) : "" });
+        } else if (moving) status = tr("點一下要移動的物件");
         else if (emojiPicker.open) status = tr("選一個要掛上去的表情符號");
         else if (tool && tool.emoji) status = tr("掛上 :{name}:（點牆面）", { name: tool.emoji.name });
         else if (tool && catalog && catalog.items.get(tool.itemId)) {
@@ -2585,6 +2673,7 @@
         clear,
         refresh,
         onPlaced,
+        onMoved,
         onRemoved,
         onSettings,
         onError,

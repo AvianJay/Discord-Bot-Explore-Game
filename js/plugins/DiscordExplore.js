@@ -963,6 +963,7 @@
 
         // 家具（ExploreRooms.js）
         socket.on('object_placed', (data) => roomsHook('onPlaced', data));
+        socket.on('object_moved', (data) => roomsHook('onMoved', data));
         socket.on('object_removed', (data) => roomsHook('onRemoved', data));
         socket.on('space_settings', (data) => roomsHook('onSettings', data));
         socket.on('decor_error', (data) => roomsHook('onError', data));
@@ -3644,7 +3645,7 @@
 
     // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
     const BRIDGE_SOCKET_EVENTS = new Set([
-        'object_place', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave', 'note_post', 'note_remove',
+        'object_place', 'object_move', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave', 'note_post', 'note_remove',
         'status_set',
     ]);
 
