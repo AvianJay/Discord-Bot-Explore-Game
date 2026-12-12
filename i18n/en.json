@@ -352,5 +352,10 @@
   "點一下要收回的物件": "Tap an item to pick it up",
   "擺放：{name}（點地圖）": "Placing: {name} (tap the map)",
   "開放成員佈置（每人最多 {count} 件）": "Let members decorate (up to {count} each)",
-  "家具目錄載入中…": "Loading furniture…"
+  "家具目錄載入中…": "Loading furniture…",
+  "再走近一點才能坐": "Get a little closer to sit",
+  "坐下了。按方向鍵或點地圖就會起身": "You sat down. Press a direction key or tap the map to stand up",
+  "這個位子有人坐了": "Someone is already sitting there",
+  "這裡不能坐": "You can't sit here",
+  "還沒進入房間，等一下再坐": "Not in the room yet. Try again in a moment"
 }
