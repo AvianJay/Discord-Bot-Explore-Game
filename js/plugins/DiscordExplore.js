@@ -975,6 +975,7 @@
         socket.on('note_error', (data) => roomsHook('onNoteError', data));
         socket.on('space_growth', (data) => roomsHook('onSpaceGrowth', data));
         socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
+        socket.on('space_voice', (data) => roomsHook('onSpaceVoice', data));
 
         // Chat events
         socket.on('chat_message', (data) => {

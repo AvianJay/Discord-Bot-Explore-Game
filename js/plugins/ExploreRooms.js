@@ -55,6 +55,11 @@
  * （遊戲畫不出來的 Lottie 貼圖不會列出），再點牆面貼上去；畫成上面兩角貼膠帶的海報，比掛畫大一點。
  * 圖走後端的代理路由（後端縮小過，動畫貼圖只有第一格）；貼圖被刪掉後海報還在，裡面改畫問號。
  * 掛畫和海報在程式裡統稱 art：目錄的 art 是 "emoji" 或 "sticker"，物件上對應的欄位是 { id, name }。
+ *
+ * 語音看板：目錄裡 voice: true、wall: true 的物件，掛在牆上顯示有幾個人在這個伺服器的語音頻道；
+ * 面向它按確定鍵或點它，打開卡片看每個頻道裡有誰（現在也在房間裡的標「在這裡」）。
+ * 伺服器只把每個人在 Discord 看得到的頻道送給他（space_voice），其他伺服器的訪客看不到名單；
+ * 空間裡有語音看板才會送。管理員可以在卡片裡關掉（decor_settings 的 voice_board）。
  */
 
 (() => {
@@ -158,6 +163,14 @@
     };
     // 最近一次收到的 space_music。可能比空間資料早到，進空間時再拿來用：{ guildId, song }
     let lastMusic = null;
+    // 語音看板：伺服器送來的 space_voice（每個人看到的不一樣）；lastVoice 和 lastMusic 一樣是給比空間資料早到的時候用
+    const voiceBoard = {
+        info: null, // { enabled, visible, channels: [{ id, name, members: [{ userId, name, muted, deafened }], more }], moreChannels, total }
+        open: false,
+        saving: false, // 管理員正在切換開關
+        version: 0, // 看板要重畫時 +1
+    };
+    let lastVoice = null;
 
     // 門牌：掛在門口（11, 11）右邊的牆頂上，從 (12, 11) 往右佔 tiles 格
     const DOOR_PLATE = { x: 12, y: 11, minTiles: 2, maxTiles: 5 };
@@ -232,7 +245,7 @@
             if (!entry || !entry.id) continue;
             // 掛畫（emoji）與海報（sticker）沒有圖塊，畫框由遊戲自己畫
             const art = entry.emoji ? "emoji" : entry.sticker ? "sticker" : null;
-            if (!entry.sheet && !art) continue;
+            if (!entry.sheet && !art && !entry.voice) continue;
             const w = Math.max(1, Number(entry.w) || 1);
             const h = Math.max(1, Number(entry.h) || 1);
             items.set(String(entry.id), {
@@ -251,6 +264,7 @@
                 music: Boolean(entry.music),
                 wall: Boolean(entry.wall),
                 art, // "emoji"（掛畫）| "sticker"（貼圖海報）| null
+                voice: Boolean(entry.voice), // 語音看板（遊戲自己畫）
                 layers: normalizeLayers(entry.layers),
                 unlock: Math.max(0, Number(entry.unlock) || 0), // 小時；0 = 一開始就能擺
             });
@@ -505,8 +519,10 @@
         space.version++;
         setBoard(data);
         setSong(lastMusic && lastMusic.guildId === space.guildId ? lastMusic.song : null);
+        setVoiceInfo(lastVoice && lastVoice.guildId === space.guildId ? lastVoice.info : null);
         closeJukebox();
         closeDoorCard();
+        closeVoiceCard();
         if (!canDecorate()) closePanel();
         loadCatalog();
         refresh();
@@ -525,8 +541,11 @@
         space.version++;
         setBoard(null);
         setSong(null);
+        setVoiceInfo(null);
+        lastVoice = null;
         closeJukebox();
         closeDoorCard();
+        closeVoiceCard();
         closePanel();
         refresh();
     }
@@ -566,6 +585,8 @@
         const decor = space.decor;
         const wasAllowed = Boolean(decor.can_decorate);
         decor.member_decor = Boolean(data.member_decor);
+        if ("voice_board" in data) decor.voice_board = Boolean(data.voice_board);
+        renderVoiceCard();
         decor.can_decorate = Boolean(decor.can_manage || (decor.member_decor && decor.is_member));
         if (!decor.can_manage && decor.is_member && wasAllowed !== decor.can_decorate) {
             hint(decor.can_decorate
@@ -737,6 +758,7 @@
         closePanel();
         closeJukebox();
         closeDoorCard();
+        closeVoiceCard();
         board.open = true;
         board.status = "";
         markSeen();
@@ -875,6 +897,7 @@
         closePanel();
         closeBoard();
         closeDoorCard();
+        closeVoiceCard();
         jukebox.open = true;
         renderJukebox();
     }
@@ -883,6 +906,96 @@
         if (!jukebox.open) return;
         jukebox.open = false;
         renderJukebox();
+    }
+
+    // --- 語音看板 ---
+
+    const isVoiceObject = (object) => Boolean(itemOf(object) && itemOf(object).voice);
+
+    function hasVoiceBoard() {
+        for (const object of space.objects.values()) if (isVoiceObject(object)) return true;
+        return false;
+    }
+
+    function voiceBoardAt(x, y) {
+        const object = objectAtCell(x, y);
+        return isVoiceObject(object) ? object : null;
+    }
+
+    function normalizeVoice(data) {
+        if (!data) return null;
+        if (!data.enabled) return { enabled: false, visible: false, channels: [], moreChannels: 0, total: 0 };
+        const channels = (data.visible && Array.isArray(data.channels) ? data.channels : [])
+            .filter((channel) => channel && channel.id != null)
+            .map((channel) => ({
+                id: String(channel.id),
+                name: String(channel.name || ""),
+                members: (Array.isArray(channel.members) ? channel.members : [])
+                    .filter((member) => member && member.user_id != null)
+                    .map((member) => ({
+                        userId: String(member.user_id),
+                        name: String(member.name || ""),
+                        muted: Boolean(member.muted),
+                        deafened: Boolean(member.deafened),
+                    })),
+                more: Math.max(0, Number(channel.more) || 0),
+            }));
+        return {
+            enabled: true,
+            visible: Boolean(data.visible),
+            channels,
+            moreChannels: Math.max(0, Number(data.more_channels) || 0),
+            total: Math.max(0, Number(data.total) || 0),
+        };
+    }
+
+    function setVoiceInfo(info) {
+        voiceBoard.info = info;
+        voiceBoard.version++;
+        renderVoiceCard();
+    }
+
+    /** 伺服器送來的 space_voice：只有有擺語音看板的空間才會收到。 */
+    function onSpaceVoice(data) {
+        if (!data || data.guild_id == null) return;
+        const info = normalizeVoice(data);
+        lastVoice = { guildId: String(data.guild_id), info };
+        if (!isCurrent(data)) return;
+        setVoiceInfo(info);
+    }
+
+    function tryOpenVoiceBoard(x, y) {
+        if (!isSpaceActive() || isCapturingInput() || !voiceBoardAt(x, y)) return false;
+        openVoiceCard();
+        return true;
+    }
+
+    function openVoiceCard() {
+        closePanel();
+        closeBoard();
+        closeJukebox();
+        closeDoorCard();
+        voiceBoard.open = true;
+        renderVoiceCard();
+    }
+
+    function closeVoiceCard() {
+        if (!voiceBoard.open) return;
+        voiceBoard.open = false;
+        renderVoiceCard();
+    }
+
+    /** 管理員在卡片裡切換：關掉後伺服器只送 enabled: false，不會再送任何名字。 */
+    function setVoiceBoardEnabled(enabled) {
+        if (!space.decor || !space.decor.can_manage || voiceBoard.saving) return;
+        voiceBoard.saving = true;
+        emit("decor_settings", { voice_board: Boolean(enabled) });
+        // 等 space_settings 回來才算數；沒回來（斷線）時兩秒後讓開關可以再按
+        setTimeout(() => {
+            voiceBoard.saving = false;
+            renderVoiceCard();
+        }, 2000);
+        renderVoiceCard();
     }
 
     // --- 門牌與最近來過的人 ---
@@ -930,6 +1043,7 @@
         closePanel();
         closeBoard();
         closeJukebox();
+        closeVoiceCard();
         doorCard.open = true;
         doorCard.status = "";
         renderDoorCard();
@@ -1046,12 +1160,13 @@
     }
 
     /** 留言簿、曲目卡片或門牌卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
-    const isModalOpen = () => board.open || jukebox.open || doorCard.open;
+    const isModalOpen = () => board.open || jukebox.open || doorCard.open || voiceBoard.open;
 
     function closeModal() {
         closeBoard();
         closeJukebox();
         closeDoorCard();
+        closeVoiceCard();
     }
 
     // 面向座位、留言簿、自動風琴或門牌按確定鍵
@@ -1061,13 +1176,13 @@
         if (!Input.isTriggered("ok")) return false;
         const x = $gameMap.roundXWithDirection(this.x, this.direction());
         const y = $gameMap.roundYWithDirection(this.y, this.direction());
-        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y) || tryLookAtPainting(x, y);
+        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y) || tryOpenVoiceBoard(x, y) || tryLookAtPainting(x, y);
     };
 
     // 點座位、留言簿、自動風琴或門牌：走到旁邊、面向它時坐下或打開
     const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
     Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
-        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2) || tryLookAtPainting(x2, y2)) {
+        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2) || tryOpenVoiceBoard(x2, y2) || tryLookAtPainting(x2, y2)) {
             $gameTemp.clearDestination();
             return true;
         }
@@ -1616,6 +1731,60 @@
         bitmap.baseTexture.update();
     }
 
+    /** 語音看板：深色的板子加木框，上面一行「語音頻道」，下面是人數（或已關閉、成員限定）。 */
+    function drawVoiceBoard(bitmap, info) {
+        bitmap.clear();
+        const context = bitmap.context;
+        const width = bitmap.width;
+        const left = 4;
+        const top = 4;
+        const boardWidth = width - 8;
+        const boardHeight = TILE - 8;
+        context.save();
+        context.fillStyle = "rgba(0,0,0,0.28)";
+        context.fillRect(left + 2, top + 3, boardWidth, boardHeight);
+        context.fillStyle = "#6e4520";
+        context.fillRect(left, top, boardWidth, boardHeight);
+        const slate = context.createLinearGradient(0, top, 0, top + boardHeight);
+        slate.addColorStop(0, "#2c3b46");
+        slate.addColorStop(1, "#1b252d");
+        context.fillStyle = slate;
+        context.fillRect(left + 3, top + 3, boardWidth - 6, boardHeight - 6);
+        const someone = Boolean(info && info.enabled && info.visible && info.total > 0);
+        // 有人在語音時亮綠燈
+        context.fillStyle = someone ? "#43d17a" : "rgba(255,255,255,0.22)";
+        context.beginPath();
+        context.arc(left + 11, top + 11, 3, 0, Math.PI * 2);
+        context.fill();
+        context.restore();
+
+        bitmap.outlineWidth = 0;
+        bitmap.fontSize = 11;
+        bitmap.textColor = "#b9d4e6";
+        bitmap.drawText(tr("🔊 語音頻道"), left + 17, top + 3, boardWidth - 22, 16, "left");
+        let text;
+        let color = "#ffffff";
+        if (!info) {
+            text = "…";
+        } else if (!info.enabled) {
+            text = tr("已關閉");
+            color = "#9aa9b3";
+        } else if (!info.visible) {
+            text = tr("成員限定");
+            color = "#9aa9b3";
+        } else if (info.total > 0) {
+            text = tr("{count} 人在語音", { count: info.total });
+            color = "#c9f7d8";
+        } else {
+            text = tr("沒有人");
+            color = "#9aa9b3";
+        }
+        bitmap.fontSize = 14;
+        bitmap.textColor = color;
+        bitmap.drawText(text, left + 5, top + 17, boardWidth - 10, 20, "center");
+        bitmap.baseTexture.update();
+    }
+
     class Sprite_ExploreFurniture extends Sprite {
         constructor(object, item) {
             super();
@@ -1652,6 +1821,12 @@
             this.z = this.layerZ(item);
             if (item.art) {
                 this.setPainting(item.art, art);
+                return;
+            }
+            if (item.voice) {
+                this.bitmap = new Bitmap(item.w * TILE, item.h * TILE);
+                this.setFrame(0, 0, item.w * TILE, item.h * TILE);
+                this._voiceVersion = null; // update() 會畫
                 return;
             }
             this.bitmap = ImageManager.loadTileset(item.sheet);
@@ -1731,6 +1906,10 @@
             this.x = Math.round($gameMap.adjustX(object.x + item.fw / 2) * tw);
             this.y = Math.round($gameMap.adjustY(object.y + item.fh) * th);
             this.opacity = this.restingOpacity();
+            if (item.voice && this._voiceVersion !== voiceBoard.version) {
+                this._voiceVersion = voiceBoard.version;
+                drawVoiceBoard(this.bitmap, voiceBoard.info);
+            }
             if (this._badge) {
                 this._badge.visible = hasUnread();
                 this._badge.y = this._badgeY + Math.round(Math.sin(Graphics.frameCount / 14) * 2);
@@ -1999,9 +2178,18 @@
         return box;
     }
 
+    /** 語音看板的縮圖：深色的小板子加木框和喇叭（看板沒有圖塊，畫面上的也是遊戲畫的）。 */
+    function voiceThumb() {
+        const box = document.createElement("div");
+        box.style.cssText = "width:40px;height:22px;box-sizing:border-box;border:3px solid #6e4520;background:linear-gradient(#2c3b46,#1b252d);border-radius:2px;display:flex;align-items:center;justify-content:center;font-size:11px;pointer-events:none;box-shadow:0 1px 2px rgba(0,0,0,0.45)";
+        box.textContent = "🔊";
+        return box;
+    }
+
     /** 目錄縮圖：底圖與每張疊圖各用一個 div 裁出圖塊範圍。 */
     function thumbElement(item) {
         if (item.art) return paintingThumb(item);
+        if (item.voice) return voiceThumb();
         const bounds = itemBounds(item);
         const scale = Math.min(THUMB / bounds.width, THUMB / bounds.height);
         const sheetSize = SHEET_TILES * TILE * scale;
@@ -2775,6 +2963,125 @@
         document.getElementById("ex-status").textContent = doorCard.status || "";
     }
 
+    // --- 語音看板的卡片（DOM，畫面中央；背景點一下就關掉） ---
+
+    function ensureVoiceCard() {
+        let shell = document.getElementById("explore-voice-shell");
+        if (shell) return shell;
+        shell = document.createElement("div");
+        shell.id = "explore-voice-shell";
+        shell.style.cssText = "position:fixed;inset:0;z-index:9998;display:none;font-family:sans-serif";
+        shell.innerHTML = `
+<div id="ev-backdrop" style="position:absolute;inset:0;background:rgba(0,0,0,0.35)"></div>
+<div id="ev-panel" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:330px;max-width:calc(100vw - 32px);max-height:calc(100vh - 48px);display:flex;flex-direction:column;background:linear-gradient(135deg, rgba(24,34,44,0.97), rgba(40,58,72,0.95));color:#fff;border-radius:16px;padding:14px;box-shadow:0 18px 38px rgba(0,0,0,0.45);border:1px solid rgba(160,210,255,0.2);box-sizing:border-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <span id="ev-title" style="font-weight:700;font-size:15px"></span>
+    <button id="ev-close" style="${BUTTON_STYLE};font-size:14px;padding:2px 9px">✕</button>
+  </div>
+  <div id="ev-list" style="flex:1;min-height:30px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;margin-top:10px;scrollbar-width:thin"></div>
+  <div id="ev-note" style="font-size:11px;opacity:0.75;line-height:1.5;margin-top:8px"></div>
+  <label id="ev-toggle-row" style="display:none;align-items:flex-start;gap:6px;font-size:12px;margin-top:12px;cursor:pointer;line-height:1.45">
+    <input id="ev-toggle" type="checkbox" style="margin:2px 0 0">
+    <span><span id="ev-toggle-label"></span><br><span id="ev-toggle-help" style="font-size:10px;opacity:0.65"></span></span>
+  </label>
+</div>`;
+        document.body.appendChild(shell);
+        shieldFromGame(shell);
+        document.getElementById("ev-backdrop").onclick = () => closeVoiceCard();
+        document.getElementById("ev-close").onclick = () => closeVoiceCard();
+        document.getElementById("ev-toggle").onchange = (event) => setVoiceBoardEnabled(event.target.checked);
+        // 選單被停用時 isMenuCalled 不會被呼叫，Esc 也要能關
+        document.addEventListener("keydown", (event) => {
+            if (voiceBoard.open && event.key === "Escape") {
+                closeVoiceCard();
+                Input.clear();
+            }
+        });
+        return shell;
+    }
+
+    function voiceMemberRow(member, present) {
+        const row = document.createElement("div");
+        row.dataset.voiceMember = member.userId;
+        row.style.cssText = "display:flex;justify-content:space-between;align-items:baseline;gap:8px;background:rgba(0,0,0,0.2);border-radius:8px;padding:5px 9px";
+        const name = document.createElement("span");
+        name.textContent = member.name || "?";
+        name.style.cssText = "font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0";
+        const tags = document.createElement("span");
+        tags.className = "ev-tags";
+        tags.style.cssText = "font-size:11px;white-space:nowrap;display:flex;gap:6px;align-items:baseline";
+        if (present) {
+            const here = document.createElement("span");
+            here.textContent = tr("在這裡");
+            here.style.cssText = "color:#9ff5b0;font-weight:700";
+            tags.appendChild(here);
+        }
+        if (member.deafened || member.muted) {
+            const icon = document.createElement("span");
+            icon.textContent = member.deafened ? "🎧✕" : "🔇";
+            icon.title = member.deafened ? tr("拒聽") : tr("靜音");
+            icon.style.opacity = "0.8";
+            tags.appendChild(icon);
+        }
+        row.append(name, tags);
+        return row;
+    }
+
+    function renderVoiceCard() {
+        if (!voiceBoard.open && !document.getElementById("explore-voice-shell")) return;
+        const shell = ensureVoiceCard();
+        shell.style.display = voiceBoard.open ? "block" : "none";
+        if (!voiceBoard.open) return;
+
+        const info = voiceBoard.info;
+        document.getElementById("ev-title").textContent = tr("🔊 語音看板");
+        const list = document.getElementById("ev-list");
+        list.textContent = "";
+        const note = document.getElementById("ev-note");
+        const decor = space.decor || {};
+        const enabled = info ? info.enabled : decor.voice_board !== false;
+        const notes = [];
+        if (!info && enabled) {
+            notes.push(tr("載入中…"));
+        } else if (!enabled) {
+            notes.push(tr("管理員關閉了語音看板。"));
+        } else if (!info.visible) {
+            notes.push(tr("你是來參觀的訪客。誰在語音頻道只有這個伺服器的成員看得到。"));
+        } else {
+            const present = presentUserIds();
+            const me = myUserId();
+            if (me) present.add(String(me));
+            for (const channel of info.channels) {
+                const heading = document.createElement("div");
+                heading.dataset.voiceChannel = channel.id;
+                heading.textContent = tr("🔊 {name}（{count} 人）", { name: channel.name, count: channel.members.length + channel.more });
+                heading.style.cssText = "font-size:12px;font-weight:700;color:#bfe3ff;margin:6px 0 2px";
+                list.appendChild(heading);
+                for (const member of channel.members) list.appendChild(voiceMemberRow(member, present.has(member.userId)));
+                if (channel.more) {
+                    const more = document.createElement("div");
+                    more.textContent = tr("還有 {count} 人", { count: channel.more });
+                    more.style.cssText = "font-size:11px;opacity:0.7;padding:2px 9px";
+                    list.appendChild(more);
+                }
+            }
+            if (!info.channels.length) notes.push(tr("現在沒有人在你看得到的語音頻道。"));
+            if (info.moreChannels) notes.push(tr("另外還有 {count} 個語音頻道有人。", { count: info.moreChannels }));
+            notes.push(tr("只列出你在 Discord 看得到的語音頻道；沒開這個遊戲的人也會列出。"));
+        }
+        note.textContent = notes.join(" ");
+
+        const toggleRow = document.getElementById("ev-toggle-row");
+        toggleRow.style.display = decor.can_manage ? "flex" : "none";
+        const toggle = document.getElementById("ev-toggle");
+        toggle.checked = enabled;
+        toggle.disabled = voiceBoard.saving;
+        document.getElementById("ev-toggle-label").textContent = tr("在看板上顯示誰在語音頻道（管理員）");
+        document.getElementById("ev-toggle-help").textContent = enabled
+            ? tr("關掉後看板只顯示「已關閉」，伺服器不會再傳送任何名字。")
+            : tr("打開後，成員可以在看板上看到自己看得到的語音頻道裡有誰。");
+    }
+
     window.ExploreRooms = Object.freeze({
         setSpace,
         clear,
@@ -2793,10 +3100,12 @@
         onNoteError,
         onSpaceGrowth,
         onSpaceMusic,
+        onSpaceVoice,
         closePanel,
         closeBoard,
         closeJukebox,
         closeDoorCard,
+        closeVoiceCard,
         isCapturingInput,
         isSeated,
         objectAtCell,
@@ -2807,6 +3116,7 @@
         jukeboxAt: (x, y) => Boolean(jukeboxAt(Number(x), Number(y))),
         doorPlateAt: (x, y) => doorPlateAt(Number(x), Number(y)),
         paintingAt: (x, y) => Boolean(paintingAt(Number(x), Number(y))),
+        voiceBoardAt: (x, y) => Boolean(voiceBoardAt(Number(x), Number(y))),
         wallAt: (x, y) => isWallFace(Number(x), Number(y)),
         snapshot: () => ({
             guildId: space.guildId,
@@ -2832,6 +3142,12 @@
                 loading: artPicker.loading,
                 error: artPicker.error,
                 count: pickerList() ? pickerList().length : null,
+            },
+            voice: {
+                open: voiceBoard.open,
+                saving: voiceBoard.saving,
+                version: voiceBoard.version,
+                info: voiceBoard.info ? JSON.parse(JSON.stringify(voiceBoard.info)) : null,
             },
             jukebox: {
                 open: jukebox.open,
