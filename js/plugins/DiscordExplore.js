@@ -640,9 +640,24 @@
                         (update) => {
                             const isPip = !!update && update.layout_mode === layoutModes.PIP;
                             document.body.classList.toggle(PIP_BODY_CLASS, isPip);
+                            // 子母畫面也降低重繪頻率（ExploreIdle.js）
+                            if (window.ExploreIdle) window.ExploreIdle.setPictureInPicture(isPip);
                         }
                     ))
                     .catch(e => console.warn("Layout mode updates unavailable", e));
+            }
+
+            // 手機發熱時降低重繪頻率（ExploreIdle.js）。Discord 文件說這個事件只在手機版送出，
+            // 訂閱當下會先送一次目前的狀態；桌面版不訂閱，避免不確定的行為。
+            if (discordSdk.platform === 'mobile' && typeof discordSdk.subscribe === 'function') {
+                Promise.resolve()
+                    .then(() => discordSdk.subscribe(
+                        events.THERMAL_STATE_UPDATE || 'THERMAL_STATE_UPDATE',
+                        (update) => {
+                            if (window.ExploreIdle && update) window.ExploreIdle.setThermalState(update.thermal_state);
+                        }
+                    ))
+                    .catch(e => console.warn("Thermal state updates unavailable", e));
             }
 
             // 遊戲畫面是固定的橫向 16:9，手機上鎖成橫向

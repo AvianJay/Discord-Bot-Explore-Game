@@ -497,6 +497,11 @@
         $gamePlayer._exploreSeatOrigin = null;
     }
 
+    /** 自己坐著嗎（伺服器確認過的座位；ExploreIdle 用來判斷要不要降低重繪頻率）。 */
+    function isSeated() {
+        return typeof $gamePlayer !== "undefined" && Boolean($gamePlayer && $gamePlayer._exploreSeat);
+    }
+
     /** 想坐 (x, y)：是座位就送出請求並回傳 true（這次按鍵或點擊就算用掉了）。 */
     function trySit(x, y) {
         if (!isSpaceActive() || isCapturingInput() || !seatAt(x, y)) return false;
@@ -2317,6 +2322,7 @@
         closeJukebox,
         closeDoorCard,
         isCapturingInput,
+        isSeated,
         objectAtCell,
         // 冒煙測試與除錯用：模擬點地圖上的一格
         tapCell: (x, y) => handleMapTap(Number(x), Number(y)),
