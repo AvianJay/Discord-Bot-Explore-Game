@@ -22,6 +22,10 @@
  *   發熱        Discord 手機版回報熱狀態 SERIOUS 以上：走動時 30 FPS，待機時 20 FPS。
  * 坐著的時候只在地圖畫面、沒有事件或對話在跑時才算數，選單和轉場照常畫。
  *
+ * 高更新率螢幕：120／144Hz 時 RMMZ 每隔一兩個 tick 才跑一次邏輯（determineRepeatNumber），
+ * 沒跑邏輯的 tick 畫出來和上一張一模一樣。這種 tick 一律不畫，不管有沒有降頻。
+ * 60Hz 螢幕上幾乎每個 tick 都有跑邏輯，所以沒有差別。
+ *
  * 沒有 plugin 參數，也沒有 plugin 指令。
  * 除錯：ExploreIdle.snapshot() 回傳目前的上限、原因與累計的 tick／重繪次數。
  */
@@ -48,7 +52,15 @@
         cap: 0,
         lastRender: 0,
     };
-    const stats = { ticks: 0, renders: 0 };
+    const stats = { ticks: 0, renders: 0, unchanged: 0 };
+    // 上次重繪之後有沒有跑過遊戲邏輯；沒有的話畫面不會變
+    let logicSinceRender = true;
+
+    const _SceneManager_updateMain = SceneManager.updateMain;
+    SceneManager.updateMain = function () {
+        _SceneManager_updateMain.apply(this, arguments);
+        logicSinceRender = true;
+    };
 
     function isSeated() {
         const rooms = window.ExploreRooms;
@@ -94,8 +106,13 @@
     }
 
     function shouldRender() {
-        const now = frameTime();
         stats.ticks++;
+        // 遊戲迴圈還沒開始（沒有 tick handler）時不判斷，照常畫
+        if (!logicSinceRender && Graphics._tickHandler) {
+            stats.unchanged++;
+            return false;
+        }
+        const now = frameTime();
         const cap = computeCap(now);
         if (cap !== state.cap) {
             state.cap = cap;
@@ -110,6 +127,7 @@
         } else {
             state.lastRender = now;
         }
+        logicSinceRender = false;
         stats.renders++;
         return true;
     }
@@ -149,6 +167,7 @@
             seated: state.seatedSince > 0,
             ticks: stats.ticks,
             renders: stats.renders,
+            unchanged: stats.unchanged,
         }),
     });
 })();
