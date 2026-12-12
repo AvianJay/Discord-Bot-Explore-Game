@@ -150,6 +150,16 @@
 
     // 門牌：掛在門口（11, 11）右邊的牆頂上，從 (12, 11) 往右佔 tiles 格
     const DOOR_PLATE = { x: 12, y: 11, minTiles: 2, maxTiles: 5 };
+    // 掛畫的表情符號選擇（佈置面板裡）：選好之後 tool 會帶著 emoji
+    const emojiPicker = {
+        open: false,
+        itemId: null, // 選完要擺的家具（掛畫）
+        guildId: null, // list 是哪個空間的
+        list: null, // [{ id, name, animated }]
+        loading: false,
+        error: false,
+    };
+
     const doorCard = {
         open: false,
         tiles: 3, // 門牌實際畫出來的寬度（格），點擊範圍跟著它
@@ -445,7 +455,13 @@
     // --- DiscordExplore 呼叫的介面 ---
 
     function setSpace(guildId, data, userId) {
+        const previousGuild = space.guildId;
         space.guildId = guildId != null ? String(guildId) : null;
+        if (space.guildId !== previousGuild) {
+            // 表情符號是每個伺服器各自的，換空間就不能沿用
+            closeEmojiPicker();
+            if (tool && tool.emoji) tool = null;
+        }
         space.objects = new Map();
         for (const object of (data && data.objects) || []) {
             if (object && object.id != null) {
@@ -971,6 +987,24 @@
     }
 
     /** 留言簿、曲目卡片或門牌卡片開著：角色不動，點地圖與取消鍵都只用來關掉它。 */
+    /** (x, y) 上的掛畫（看佔地格）。 */
+    function paintingAt(x, y) {
+        const object = objectAtCell(x, y);
+        const item = itemOf(object);
+        return item && item.emoji ? object : null;
+    }
+
+    /** 面向或點掛畫：提示列顯示掛的是哪個表情符號。 */
+    function tryLookAtPainting(x, y) {
+        if (!isSpaceActive() || isCapturingInput()) return false;
+        const object = paintingAt(x, y);
+        if (!object) return false;
+        hint(object.emoji && object.emoji.name
+            ? tr("牆上掛著 :{name}:", { name: object.emoji.name })
+            : tr("牆上掛著一幅表情符號掛畫"));
+        return true;
+    }
+
     const isModalOpen = () => board.open || jukebox.open || doorCard.open;
 
     function closeModal() {
@@ -986,13 +1020,13 @@
         if (!Input.isTriggered("ok")) return false;
         const x = $gameMap.roundXWithDirection(this.x, this.direction());
         const y = $gameMap.roundYWithDirection(this.y, this.direction());
-        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y);
+        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y) || tryLookAtPainting(x, y);
     };
 
     // 點座位、留言簿、自動風琴或門牌：走到旁邊、面向它時坐下或打開
     const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
     Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
-        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2)) {
+        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2) || tryLookAtPainting(x2, y2)) {
             $gameTemp.clearDestination();
             return true;
         }
@@ -1139,7 +1173,7 @@
     const NOTE_GLYPHS = ["♪", "♫"];
     const NOTE_LIFE = 90; // 一個音符飄多久（影格）
 
-    // 從網址載入的圖（伺服器圖示）。不用 ImageManager.loadBitmapFromUrl：放進它的快取的圖只要載入失敗
+    // 從網址載入的圖（伺服器圖示、掛畫的表情符號）。不用 ImageManager.loadBitmapFromUrl：放進它的快取的圖只要載入失敗
     // （例如代理回 502），下一次換場景時 ImageManager.isReady() 就會丟出 LoadError，跳出「載入失敗」畫面。
     // 這裡自己記住載過的圖；失敗的圖 isReady() 是 false，畫的人改畫替代圖案。
     const urlImages = new Map();
@@ -1389,6 +1423,58 @@
         }
     }
 
+    // 掛畫：48 像素的格子裡，畫框約 34 像素，表情符號 24 像素
+    const FRAME_SIZE = 34;
+    const FRAME_BORDER = 4;
+    const FRAME_EMOJI = 24;
+
+    /** 畫框加表情符號；圖還沒載好或載不到（表情符號被刪掉）時畫問號。 */
+    function drawPainting(bitmap, image) {
+        bitmap.clear();
+        const context = bitmap.context;
+        const left = (TILE - FRAME_SIZE) / 2;
+        const top = 5;
+        context.save();
+        // 掛繩與釘子
+        context.strokeStyle = "rgba(60,36,14,0.8)";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(left + 9, top + 2);
+        context.lineTo(TILE / 2, 1.5);
+        context.lineTo(left + FRAME_SIZE - 9, top + 2);
+        context.stroke();
+        context.fillStyle = "#e8c46a";
+        context.beginPath();
+        context.arc(TILE / 2, 1.8, 1.4, 0, Math.PI * 2);
+        context.fill();
+        // 牆上的影子、木框、內側的底紙
+        context.fillStyle = "rgba(0,0,0,0.28)";
+        context.fillRect(left + 2, top + 3, FRAME_SIZE, FRAME_SIZE);
+        const wood = context.createLinearGradient(0, top, 0, top + FRAME_SIZE);
+        wood.addColorStop(0, "#b27f45");
+        wood.addColorStop(1, "#6e4520");
+        context.fillStyle = wood;
+        context.fillRect(left, top, FRAME_SIZE, FRAME_SIZE);
+        context.strokeStyle = "#3d2510";
+        context.lineWidth = 1;
+        context.strokeRect(left + 0.5, top + 0.5, FRAME_SIZE - 1, FRAME_SIZE - 1);
+        const inner = FRAME_SIZE - FRAME_BORDER * 2;
+        context.fillStyle = "#f4ecd8";
+        context.fillRect(left + FRAME_BORDER, top + FRAME_BORDER, inner, inner);
+        context.restore();
+        const ex = (TILE - FRAME_EMOJI) / 2;
+        const ey = top + (FRAME_SIZE - FRAME_EMOJI) / 2;
+        if (image && image.isReady() && image.width > 0) {
+            bitmap.blt(image, 0, 0, image.width, image.height, ex, ey, FRAME_EMOJI, FRAME_EMOJI);
+        } else {
+            bitmap.fontSize = 18;
+            bitmap.outlineWidth = 0;
+            bitmap.textColor = "#8a6a44";
+            bitmap.drawText("?", left, top, FRAME_SIZE, FRAME_SIZE, "center");
+        }
+        bitmap.baseTexture.update();
+    }
+
     class Sprite_ExploreFurniture extends Sprite {
         constructor(object, item) {
             super();
@@ -1397,6 +1483,8 @@
             this.z = 3; // 和一般角色同一層，依 y 決定前後
             this._object = null;
             this._item = null;
+            this._itemKey = undefined; // 物品加上掛畫的表情符號；變了才重畫
+            this._emojiImage = null;
             this._layerSprites = [];
             this._badge = null;
             this._music = null;
@@ -1405,8 +1493,12 @@
 
         setItem(object, item) {
             this._object = object;
-            if (this._item === item) return;
+            const emoji = item && item.emoji ? normalizeEmoji(object && object.emoji) : null;
+            const key = item ? `${item.id}|${emoji ? emoji.id : ""}` : null;
+            if (this._itemKey === key) return;
+            this._itemKey = key;
             this._item = item;
+            this._emojiImage = null;
             for (const sprite of this._layerSprites) this.removeChild(sprite);
             this._layerSprites = [];
             if (this._badge) this.removeChild(this._badge);
@@ -1414,6 +1506,11 @@
             this.disposeMusic();
             if (!item) {
                 this.bitmap = null;
+                return;
+            }
+            this.z = this.layerZ(item);
+            if (item.emoji) {
+                this.setPainting(emoji);
                 return;
             }
             this.bitmap = ImageManager.loadTileset(item.sheet);
@@ -1445,6 +1542,25 @@
 
         showsBadge() {
             return true;
+        }
+
+        /** 掛在牆上的畫在角色下面（z 1），其他家具和角色同一層、依 y 排前後。 */
+        layerZ(item) {
+            return item.wall ? 1 : 3;
+        }
+
+        setPainting(emoji) {
+            const bitmap = new Bitmap(TILE, TILE);
+            this.bitmap = bitmap;
+            this.setFrame(0, 0, TILE, TILE);
+            const image = emoji && space.guildId ? loadUrlImage(emojiUrl(space.guildId, emoji.id)) : null;
+            this._emojiImage = image;
+            drawPainting(bitmap, image);
+            if (image && !image.isReady() && !image.isError()) {
+                image.addLoadListener(() => {
+                    if (this._emojiImage === image && this.bitmap === bitmap) drawPainting(bitmap, image);
+                });
+            }
         }
 
         disposeMusic() {
@@ -1483,6 +1599,10 @@
 
         showsBadge() {
             return false;
+        }
+
+        layerZ() {
+            return 5;
         }
 
         update() {
@@ -1649,6 +1769,7 @@
 
         document.getElementById("ed-launcher").onclick = () => (panelOpen ? closePanel() : openPanel());
         document.getElementById("ed-remove").onclick = () => {
+            closeEmojiPicker();
             selectTool(tool && tool.type === "remove" ? null : { type: "remove" });
         };
         document.getElementById("ed-member").onchange = (event) => {
@@ -1670,6 +1791,7 @@
     /** 關掉佈置面板；成長卡片也一起關（打開圖塊編輯器時 DiscordExplore 會呼叫這裡）。 */
     function closePanel() {
         closeGrowthCard();
+        closeEmojiPicker();
         if (!panelOpen && !tool) return;
         panelOpen = false;
         tool = null;
@@ -1685,14 +1807,33 @@
             button.style.cssText = `${BUTTON_STYLE};flex:1;background:${entry.id === category ? "rgba(92,169,255,0.5)" : "rgba(255,255,255,0.12)"}`;
             button.onclick = () => {
                 category = entry.id;
+                closeEmojiPicker();
                 renderPanel();
             };
             row.appendChild(button);
         }
     }
 
+    /** 掛畫的縮圖：小畫框，選好表情符號時畫那個表情符號。 */
+    function paintingThumb(item) {
+        const box = document.createElement("div");
+        box.style.cssText = "width:30px;height:30px;box-sizing:border-box;border:4px solid #8a5a2b;background:#f4ecd8;display:flex;align-items:center;justify-content:center;font-size:14px;pointer-events:none;box-shadow:0 1px 2px rgba(0,0,0,0.45)";
+        const chosen = tool && tool.type === "place" && tool.itemId === item.id ? tool.emoji : null;
+        if (chosen && space.guildId) {
+            const img = document.createElement("img");
+            img.src = emojiUrl(space.guildId, chosen.id);
+            img.alt = "";
+            img.style.cssText = "width:18px;height:18px;object-fit:contain";
+            box.appendChild(img);
+        } else {
+            box.textContent = "😀";
+        }
+        return box;
+    }
+
     /** 目錄縮圖：底圖與每張疊圖各用一個 div 裁出圖塊範圍。 */
     function thumbElement(item) {
+        if (item.emoji) return paintingThumb(item);
         const bounds = itemBounds(item);
         const scale = Math.min(THUMB / bounds.width, THUMB / bounds.height);
         const sheetSize = SHEET_TILES * TILE * scale;
@@ -1746,9 +1887,95 @@
         return button;
     }
 
+    // --- 掛畫的表情符號選擇 ---
+
+    function openEmojiPicker(item) {
+        emojiPicker.open = true;
+        emojiPicker.itemId = item.id;
+        if (emojiPicker.guildId !== space.guildId) {
+            emojiPicker.guildId = space.guildId;
+            emojiPicker.list = null;
+            emojiPicker.loading = false; // 上一個空間還沒回來的請求不算
+            emojiPicker.error = false;
+        }
+        if (!emojiPicker.list && !emojiPicker.loading) loadEmojiList();
+        renderPanel();
+    }
+
+    function closeEmojiPicker() {
+        emojiPicker.open = false;
+    }
+
+    /** 這個伺服器所有人都能用的自訂表情符號（只有能佈置的人拿得到）。 */
+    function loadEmojiList() {
+        const b = bridge();
+        const guildId = space.guildId;
+        if (!b || typeof b.request !== "function" || !guildId) return;
+        emojiPicker.loading = true;
+        emojiPicker.error = false;
+        b.request(`/api/explore/space/${encodeURIComponent(guildId)}/emojis`)
+            .then((data) => {
+                if (emojiPicker.guildId !== guildId) return;
+                const list = data && Array.isArray(data.emojis) ? data.emojis : [];
+                emojiPicker.list = list.map(normalizeEmoji).filter(Boolean);
+            })
+            .catch((error) => {
+                console.warn("[ExploreRooms] emoji list failed", error);
+                if (emojiPicker.guildId === guildId) emojiPicker.error = true;
+            })
+            .finally(() => {
+                if (emojiPicker.guildId !== guildId) return;
+                emojiPicker.loading = false;
+                renderPanel();
+            });
+    }
+
+    function renderEmojiPicker(grid) {
+        const back = document.createElement("button");
+        back.id = "ed-emoji-back";
+        back.textContent = tr("← 回到家具");
+        back.style.cssText = `${BUTTON_STYLE};grid-column:1 / -1`;
+        back.onclick = () => {
+            closeEmojiPicker();
+            renderPanel();
+        };
+        grid.appendChild(back);
+        const note = (text) => {
+            const div = document.createElement("div");
+            div.textContent = text;
+            div.style.cssText = "grid-column:1 / -1;font-size:12px;opacity:0.75;padding:6px 2px;line-height:1.5";
+            grid.appendChild(div);
+        };
+        if (emojiPicker.loading && !emojiPicker.list) return note(tr("表情符號載入中…"));
+        if (emojiPicker.error) return note(tr("表情符號載入失敗，回到家具再點一次掛畫試試"));
+        if (!emojiPicker.list || !emojiPicker.list.length) return note(tr("這個伺服器還沒有大家都能用的自訂表情符號"));
+        for (const emoji of emojiPicker.list) {
+            const button = document.createElement("button");
+            button.dataset.emoji = emoji.id;
+            button.title = `:${emoji.name}:`;
+            button.style.cssText = "height:44px;border-radius:8px;padding:0;border:2px solid transparent;background:rgba(255,255,255,0.1);cursor:pointer;display:flex;align-items:center;justify-content:center";
+            const img = document.createElement("img");
+            img.src = emojiUrl(space.guildId, emoji.id);
+            img.alt = `:${emoji.name}:`;
+            img.loading = "lazy";
+            img.style.cssText = "width:30px;height:30px;object-fit:contain;pointer-events:none";
+            button.appendChild(img);
+            button.onclick = () => {
+                closeEmojiPicker();
+                selectTool({ type: "place", itemId: emojiPicker.itemId, emoji: { id: emoji.id, name: emoji.name } });
+                hint(tr("點牆面把 :{name}: 掛上去", { name: emoji.name }));
+            };
+            grid.appendChild(button);
+        }
+    }
+
     function renderGrid() {
         const grid = document.getElementById("ed-grid");
         grid.textContent = "";
+        if (emojiPicker.open) {
+            renderEmojiPicker(grid);
+            return;
+        }
         for (const item of catalog.items.values()) {
             if (item.category !== category) continue;
             const selected = Boolean(tool && tool.type === "place" && tool.itemId === item.id);
@@ -1757,7 +1984,9 @@
             button.title = locked ? lockedTitle(item) : tr(item.name);
             button.onclick = locked
                 ? () => hint(button.title)
-                : () => selectTool(selected ? null : { type: "place", itemId: item.id });
+                : item.emoji
+                    ? () => (selected ? selectTool(null) : openEmojiPicker(item)) // 掛畫：先選表情符號
+                    : () => selectTool(selected ? null : { type: "place", itemId: item.id });
             grid.appendChild(button);
         }
     }
@@ -1785,6 +2014,8 @@
 
         let status = tr("選一件家具開始擺放");
         if (removing) status = tr("點一下要收回的物件");
+        else if (emojiPicker.open) status = tr("選一個要掛上去的表情符號");
+        else if (tool && tool.emoji) status = tr("掛上 :{name}:（點牆面）", { name: tool.emoji.name });
         else if (tool && catalog && catalog.items.get(tool.itemId)) {
             status = tr("擺放：{name}（點地圖）", { name: tr(catalog.items.get(tool.itemId).name) });
         }
@@ -2379,6 +2610,8 @@
         boardAt: (x, y) => Boolean(boardAt(Number(x), Number(y))),
         jukeboxAt: (x, y) => Boolean(jukeboxAt(Number(x), Number(y))),
         doorPlateAt: (x, y) => doorPlateAt(Number(x), Number(y)),
+        paintingAt: (x, y) => Boolean(paintingAt(Number(x), Number(y))),
+        wallAt: (x, y) => isWallFace(Number(x), Number(y)),
         snapshot: () => ({
             guildId: space.guildId,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
@@ -2396,6 +2629,12 @@
                 unread: hasUnread(),
                 sending: board.sending,
                 status: board.status,
+            },
+            emojiPicker: {
+                open: emojiPicker.open,
+                loading: emojiPicker.loading,
+                error: emojiPicker.error,
+                count: emojiPicker.list ? emojiPicker.list.length : null,
             },
             jukebox: {
                 open: jukebox.open,
