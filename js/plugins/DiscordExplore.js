@@ -3696,6 +3696,11 @@
         isAuthenticated: () => Boolean(exploreAuthToken),
         isDevMode: () => Boolean(isDevMode),
         userId: () => (myUserId != null ? String(myUserId) : null),
+        // 公開空間目錄（ExploreStreet.js）：現在在哪裡（大廳是 'world'），以及前往另一個空間
+        currentGuildId: () => (currentGuildId != null ? String(currentGuildId) : null),
+        enterSpace: (guildId) => {
+            if (guildId != null && String(guildId) !== String(currentGuildId)) connectToSpace(String(guildId));
+        },
         emit: (event, data) => {
             if (BRIDGE_SOCKET_EVENTS.has(event)) safeEmit(event, data);
         },
