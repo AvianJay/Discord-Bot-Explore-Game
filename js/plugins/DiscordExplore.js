@@ -453,9 +453,18 @@
      * 用 OAuth code 或手上的 Discord token 換一個 Explore 登入階段（一次往返）。
      * 回傳 { auth_token, discord_token?, user?, save?, quests? }；失敗時丟出帶 status 的錯誤。
      */
+    /** 從 Discord 開啟時網址上的 instance_id 與 guild_id：後端拿來決定落點（私訊裡開啟時是個人房間）。 */
+    function launchContext() {
+        const params = new URLSearchParams(window.location.search);
+        const context = {};
+        if (params.get('instance_id')) context.instance_id = params.get('instance_id');
+        if (params.get('guild_id')) context.guild_id = params.get('guild_id');
+        return context;
+    }
+
     async function openExploreSession(credentials) {
         try {
-            const session = await postJson('/api/explore/auth/session', credentials);
+            const session = await postJson('/api/explore/auth/session', { ...launchContext(), ...credentials });
             if (!session.auth_token) throw new Error(tr("登入回應缺少 auth_token"));
             return session;
         } catch (e) {
@@ -560,6 +569,28 @@
         );
     }
 
+    // --- 個人房間 ---
+    // 房間編號是 "u<使用者 id>"（伺服器空間是純數字、大廳是 'world'），用和伺服器空間一樣的地圖。
+    const isHomeRoom = (id) => /^u\d+$/.test(String(id == null ? "" : id));
+    const homeRoomOf = (userId) => (userId != null && /^\d+$/.test(String(userId)) ? `u${userId}` : null);
+
+    /**
+     * 後端決定的落點：在私訊、群組私訊或沒有 Explore 的伺服器開啟時，是這個 Activity 房東的個人房間。
+     * 從有 Explore 的伺服器開啟時 kind 是 guild，照網址上的伺服器走（和以前一樣）。
+     */
+    function applyLanding(session) {
+        const landing = session && session.landing;
+        if (!landing || landing.kind !== "home" || !isHomeRoom(landing.room)) return;
+        currentGuildId = String(landing.room);
+        isWorldMap = false;
+        const ownerName = landing.owner && landing.owner.name ? String(landing.owner.name) : "";
+        currentGuildName = homeTitle(ownerName);
+    }
+
+    function homeTitle(ownerName) {
+        return ownerName ? tr("{name} 的房間", { name: ownerName }) : tr("個人房間");
+    }
+
     /** 等待室事件呼叫：等登入完成，套用需要遊戲物件的部分，再開啟開關讓事件繼續 */
     async function initDiscordSDK(switchId) {
         // --- 開發模式：略過 Discord SDK ---
@@ -586,6 +617,7 @@
             HintBar.show(tr("初始化失敗: {reason}", { reason: error.message || error }));
             return;
         }
+        applyLanding(session);
 
         try {
             await localeReady;
@@ -647,6 +679,11 @@
         const mapId = getCurrentMapId();
         if (mapId == null) return;
 
+        if (!isWorldMap && mapId === MAP_SPACE && isHomeRoom(currentGuildId)) {
+            const roomName = currentGuildName || tr("個人房間");
+            setActivity(tr("在 {name}", { name: roomName }), roomName, "lobby", tr("個人房間"));
+            return;
+        }
         if (!isWorldMap && mapId === MAP_SPACE) {
             const guildName = currentGuildName || tr("Discord 伺服器");
             setActivity(
@@ -953,7 +990,9 @@
             } else if (data.message === 'Forbidden' || data.message === 'Server not enabled') {
                 // 進不去的空間不要讓玩家留在一張空地圖上
                 if (isWorldMap) return;
-                showHint(tr("無法進入這個伺服器的空間，已回到探索大廳"));
+                showHint(isHomeRoom(currentGuildId)
+                    ? tr("要和房間主人在同一個 Activity 裡才能進去，已回到探索大廳")
+                    : tr("無法進入這個伺服器的空間，已回到探索大廳"));
             } else {
                 return;
             }
@@ -2108,9 +2147,15 @@
             return;
         }
 
-        // Fetch guild info for activity
+        // Fetch guild info for activity（個人房間不是伺服器：名字跟著空間資料一起來）
         const requestedGuildId = String(currentGuildId);
-        fetch(`/api/explore/server/${requestedGuildId}`, {
+        if (isHomeRoom(requestedGuildId)) {
+            canEditCurrentSpace = false;
+            isEditMode = false;
+            _updateEditorToolbar();
+            _updateChatOverlay();
+            refreshActivityForCurrentMap();
+        } else fetch(`/api/explore/server/${requestedGuildId}`, {
             headers: { "Authorization": `Bearer ${exploreAuthToken}` }
         })
             .then(res => res.json())
@@ -2143,6 +2188,12 @@
                     return;
                 }
                 if (isWorldMap || String(currentGuildId) !== requestedGuildId) return;
+                if (isHomeRoom(requestedGuildId)) {
+                    currentGuildName = homeTitle(data.server && data.server.name ? String(data.server.name) : "");
+                    currentGuildIcon = null;
+                    refreshActivityForCurrentMap();
+                    _updateChatOverlay();
+                }
                 pendingSpaceTiles = data.tiles || [];
                 // 地圖已經載入就立刻套用，否則等 onMapLoaded
                 applySpaceTiles();
@@ -3700,6 +3751,8 @@
         isAuthenticated: () => Boolean(exploreAuthToken),
         isDevMode: () => Boolean(isDevMode),
         userId: () => (myUserId != null ? String(myUserId) : null),
+        // 個人房間（ExploreStreet.js 的房間門）：自己的房間編號；還沒登入時是 null
+        homeRoom: () => homeRoomOf(myUserId),
         // 公開空間目錄（ExploreStreet.js）：現在在哪裡（大廳是 'world'），以及前往另一個空間
         currentGuildId: () => (currentGuildId != null ? String(currentGuildId) : null),
         enterSpace: (guildId) => {
