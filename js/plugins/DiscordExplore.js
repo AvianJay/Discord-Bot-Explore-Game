@@ -264,6 +264,17 @@
         }
     }
 
+    // 季節活動的拜年（ExploreSeason.js）
+    function seasonHook(name, ...args) {
+        const season = window.ExploreSeason;
+        if (!season || typeof season[name] !== "function") return;
+        try {
+            season[name](...args);
+        } catch (error) {
+            console.error(`[ExploreSeason] ${name} failed`, error);
+        }
+    }
+
     /** 等待使用者點擊或按鍵後執行回呼 */
     function awaitUserInput(callback) {
         _pendingInputCallback = callback;
@@ -1054,6 +1065,12 @@
         socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
         socket.on('space_voice', (data) => roomsHook('onSpaceVoice', data));
         socket.on('souvenir_got', (data) => roomsHook('onSouvenir', data));
+        socket.on('season_greet', (data) => {
+            if (!data || String(data.guild_id) !== String(currentGuildId)) return;
+            seasonHook('onGreet', data);
+        });
+        socket.on('season_greeted', (data) => seasonHook('onGreeted', data));
+        socket.on('season_greet_error', (data) => seasonHook('onGreetError', data));
 
         // Chat events
         socket.on('chat_message', (data) => {
@@ -3742,7 +3759,7 @@
     // 其他 plugin 只能送出這些 Socket 事件（伺服器仍會檢查權限）
     const BRIDGE_SOCKET_EVENTS = new Set([
         'object_place', 'object_move', 'object_remove', 'decor_settings', 'seat_take', 'seat_leave', 'note_post', 'note_remove',
-        'status_set', 'mascot_pet', 'mascot_settings',
+        'status_set', 'mascot_pet', 'mascot_settings', 'season_greet',
     ]);
 
     // The token remains private; other plugins only receive a request capability.
@@ -3762,6 +3779,8 @@
             if (BRIDGE_SOCKET_EVENTS.has(event)) safeEmit(event, data);
         },
         hint: (message, duration) => showHint(message, duration),
+        // 拜年（ExploreSeason.js）：在這個人頭上冒出一句話，和聊天的氣泡一樣
+        bubble: (userId, text) => showChatBubble(String(userId), String(text || '')),
         closeEditor: () => {
             if (!isEditMode) return;
             isEditMode = false;
