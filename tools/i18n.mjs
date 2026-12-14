@@ -85,6 +85,12 @@ function collectSystem(add) {
     add(item.name, "system", `家具 ${item.id}`);
     if (item.how) add(item.how, "system", `家具 ${item.id} 取得方式`);
   }
+  // 季節活動：名稱與進大廳時的提示（後端照原文送來，遊戲用這裡的翻譯）
+  const seasons = readJson("data/ExploreSeasons.json");
+  for (const season of seasons.seasons || []) {
+    if (season.name) add(season.name, "system", `季節活動 ${season.id}`);
+    if (season.hint) add(season.hint, "system", `季節活動 ${season.id} 提示`);
+  }
 }
 
 function collectDatabase(add) {

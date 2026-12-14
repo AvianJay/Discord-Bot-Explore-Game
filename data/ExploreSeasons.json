@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "_comment": "季節活動。後端與遊戲讀同一份檔案。start、end 是 UTC+8 的日期（YYYY-MM-DD），從 start 那天 0 點開始、到 end 那天 0 點結束（end 那天不算）。同一時間只會有一個活動（重疊時用排在前面的）。maps 是會套用天氣的地圖 id（1 大廳、2 伺服器空間）；weather 是 RPG Maker 的天氣（rain、storm、snow），power 是 1～9。souvenir 是 ExploreFurniture.json 裡的紀念品 id：活動期間在伺服器空間裡和別人一起待著（同一輪共同成長裡至少兩個人有在活動）就會拿到。name、hint 是 zh-TW 原文，翻譯在 i18n/*.json；hint 是進大廳時提示列顯示的一句話，{date} 會換成最後一天。",
+  "seasons": [
+    {
+      "id": "winter_2026",
+      "name": "冬季活動",
+      "start": "2026-12-15",
+      "end": "2027-01-05",
+      "weather": "snow",
+      "power": 4,
+      "maps": [1, 2],
+      "souvenir": "souvenir_snowman",
+      "hint": "❄️ 冬季活動到 {date}：在空間裡和朋友一起待一會兒，就能拿到「雪人」紀念品"
+    }
+  ]
+}
