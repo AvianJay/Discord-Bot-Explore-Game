@@ -71,6 +71,7 @@
     { "id": "souvenir_cherry_pie", "name": "慶祝櫻桃派", "category": "souvenir", "sheet": "Inside_C", "sx": 7, "sy": 6, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "吉祥物長大的時候剛好在場" },
     { "id": "souvenir_snowman", "name": "雪人", "category": "souvenir", "sheet": "Outside_B", "sx": 8, "sy": 11, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "2026 冬季活動期間（12/15～1/4），在空間裡和別人一起待著" },
     { "id": "souvenir_metal_pipe", "name": "金屬管", "category": "souvenir", "sheet": "Outside_B", "sx": 8, "sy": 0, "w": 1, "h": 2, "fw": 1, "fh": 1, "souvenir": true, "how": "在管子世界完成第一章，讓迷因大魔王回去睡覺" },
+    { "id": "souvenir_remix_laptop", "name": "職人的筆電", "category": "souvenir", "sheet": "SF_Inside_B", "sx": 10, "sy": 0, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "在管子世界完成第二章，辦完首映會" },
     { "id": "souvenir_new_year_banner", "name": "新春掛飾", "category": "souvenir", "sheet": "Inside_B", "sx": 0, "sy": 10, "w": 1, "h": 2, "fw": 1, "fh": 1, "wall": true, "souvenir": true, "how": "2027 農曆新年活動期間（2/4～2/20），和 3 個不同的人拜年" }
   ]
 }
