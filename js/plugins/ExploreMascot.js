@@ -246,6 +246,20 @@
 
     const currentSlot = () => Math.floor(Date.now() / SLOT_MS);
 
+    /** 還要走的格子（除錯用） */
+    function pathCells() {
+        const cells = [];
+        let x = mascot.x;
+        let y = mascot.y;
+        for (const direction of mascot._path) {
+            const [, dx, dy] = STEPS.find(([d]) => d === direction);
+            x += dx;
+            y += dy;
+            cells.push({ x, y });
+        }
+        return cells;
+    }
+
     class Game_ExploreMascot extends Game_Character {
         initialize() {
             super.initialize();
@@ -299,8 +313,18 @@
         } else {
             target = targetForSlot(slot);
         }
+        walkTo(target);
+    }
+
+    function walkTo(target) {
         const path = target ? pathTo(mascot.x, mascot.y, target.x, target.y) : null;
         mascot._path = path || [];
+    }
+
+    /** 路線是這一輪開始時算的；中途有人擺了或搬了家具，下一步可能被擋住 */
+    function nextStepBlocked() {
+        const [direction, dx, dy] = STEPS.find(([d]) => d === mascot._path[0]) || [];
+        return !direction || !canStep(mascot.x, mascot.y, direction, mascot.x + dx, mascot.y + dy);
     }
 
     function idleBalloon() {
@@ -326,6 +350,11 @@
             planWalk(slot);
         }
         if (!mascot.isMoving()) {
+            if (mascot._path.length && nextStepBlocked()) {
+                // 牠可以穿過玩家（through），所以 moveStraight 不會替牠擋家具：重新算這一輪的目標與路線。
+                // 家具變了，目標可能換一格；家具大家都一樣，所以每個人重算的結果也一樣。
+                walkTo(mascot._greeting ? cellNearPlayer() : targetForSlot(mascot._slot));
+            }
             if (mascot._path.length) {
                 mascot.moveStraight(mascot._path.shift());
             } else if (mascot._greeting) {
@@ -828,6 +857,7 @@
             y: mascot ? mascot.y : null,
             moving: Boolean(mascot && mascot.isMoving()),
             path: mascot ? mascot._path.length : 0,
+            pathCells: mascot ? pathCells() : [],
             balloon: Boolean(mascot && mascot.isBalloonPlaying()),
             direction: mascot ? mascot.direction() : null,
             characterIndex: mascot ? mascot.characterIndex() : null,
