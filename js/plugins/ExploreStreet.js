@@ -14,6 +14,10 @@
  * @text 隨機拜訪
  * @desc 隨便挑一間別人的公開空間過去
  *
+ * @command OpenHomes
+ * @text 房間門
+ * @desc 回自己的房間，或去同一個 Activity 裡其他人的房間
+ *
  * @help
  * 「家 → 街 → 遠方」的「街」：在大廳逛別人的房間。
  *
@@ -22,6 +26,9 @@
  *   按「前往」就過去；最上面的「🎲 隨便逛逛」和門一樣。
  * - 門（RandomVisit）：隨便挑一間別人的公開空間（不會挑到自己是成員的、也不會挑到現在所在的），
  *   現在有人的、最近有人來的比較容易被挑到（後端挑）。
+ *
+ * - 房間門（OpenHomes）：列出自己的個人房間，和同一個 Discord Activity 裡其他人的個人房間。
+ *   誰能進由後端判斷（和主人在同一個 Activity 裡）；個人房間不會出現在公開目錄裡。
  *
  * 進到別人的空間就是一般的訪客：可以逛、坐、摸吉祥物，不能佈置；門牌與名單的隱私規則照舊。
  * 要排在 DiscordExplore 之後載入（用到 DiscordExploreBridge 的 request、enterSpace、hint）。
@@ -44,9 +51,12 @@
 
     const card = {
         open: false,
+        mode: "directory", // "directory"（公開空間）| "homes"（房間門）
         loading: false,
         error: false,
         spaces: null, // [{ id, name, icon_url, is_member, inside, hours, recent, mascot }]
+        homes: null, // [{ room, name, mine, inside }]
+        shared: false, // 這次登入有確認到 Activity（沒有的話只能回自己的房間）
         busy: false, // 隨機拜訪等待回應中
         status: "",
     };
@@ -197,6 +207,107 @@
         return row;
     }
 
+    // --- 房間門 ---
+
+    function homeLabel(home) {
+        return home.mine ? tr("我的房間") : tr("{name} 的房間", { name: home.name || "?" });
+    }
+
+    function homeRow(home, here) {
+        const row = document.createElement("div");
+        row.dataset.home = home.room;
+        row.style.cssText = "display:flex;align-items:center;gap:10px;background:rgba(0,0,0,0.22);border-radius:12px;padding:8px";
+        const icon = document.createElement("div");
+        icon.textContent = home.mine ? "🏠" : "🚪";
+        icon.style.cssText = "width:40px;height:40px;flex:none;border-radius:12px;background:rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:center;font-size:20px";
+        row.appendChild(icon);
+        const info = document.createElement("div");
+        info.style.cssText = "flex:1;min-width:0";
+        const name = document.createElement("div");
+        name.textContent = homeLabel(home);
+        name.style.cssText = "font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+        info.appendChild(name);
+        if (home.inside > 0) {
+            const chips = document.createElement("div");
+            chips.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;margin-top:4px";
+            chips.appendChild(chip(tr("🟢 {count} 人在裡面", { count: home.inside }), "rgba(80,200,120,0.28)"));
+            info.appendChild(chips);
+        }
+        row.appendChild(info);
+        const go = document.createElement("button");
+        go.dataset.go = home.room;
+        go.textContent = here ? tr("你在這裡") : tr("前往");
+        go.disabled = here;
+        go.style.cssText = `${BUTTON_STYLE};flex:none;padding:6px 12px;${here ? "opacity:0.5;cursor:default" : "background:rgba(255,196,110,0.3)"}`;
+        go.onclick = () => enterSpace({ id: home.room, name: homeLabel(home) });
+        row.appendChild(go);
+        return row;
+    }
+
+    function renderHomes() {
+        document.getElementById("est-title").textContent = tr("🏠 房間");
+        document.getElementById("est-subtitle").textContent = tr("你的房間，和這個 Activity 裡其他人的房間");
+        document.getElementById("est-random").style.display = "none";
+        document.getElementById("est-status").textContent = card.status;
+        const list = document.getElementById("est-list");
+        list.replaceChildren();
+        const here = currentGuildId();
+        const note = [];
+        if (card.loading && !card.homes) {
+            note.push(tr("讀取中…"));
+        } else if (card.error) {
+            note.push(tr("讀不到房間清單，請稍後再試。"));
+        } else {
+            for (const home of card.homes || []) list.appendChild(homeRow(home, here != null && home.room === String(here)));
+            if (!card.shared) {
+                note.push(tr("在私訊、群組或語音頻道和朋友一起開這個 Activity，就能去彼此的房間。"));
+            } else if ((card.homes || []).length <= 1) {
+                note.push(tr("這個 Activity 裡還沒有其他人進來。"));
+            }
+        }
+        note.push(tr("個人房間只有主人能佈置，也不會出現在公開目錄裡。"));
+        document.getElementById("est-note").textContent = note.join(" ");
+    }
+
+    function normalizeHome(raw) {
+        if (!raw || !/^u\d+$/.test(String(raw.room || ""))) return null;
+        return {
+            room: String(raw.room),
+            name: String(raw.name || ""),
+            mine: Boolean(raw.mine),
+            inside: Math.max(0, Number(raw.inside) || 0),
+        };
+    }
+
+    function loadHomes() {
+        card.loading = true;
+        card.error = false;
+        renderCard();
+        request("/api/explore/homes")
+            .then((data) => {
+                card.homes = ((data && data.rooms) || []).map(normalizeHome).filter(Boolean);
+                card.shared = Boolean(data && data.shared);
+            })
+            .catch((error) => {
+                console.warn("[ExploreStreet] failed to load the rooms", error);
+                card.error = true;
+            })
+            .finally(() => {
+                card.loading = false;
+                renderCard();
+            });
+    }
+
+    function openHomes() {
+        card.open = true;
+        card.mode = "homes";
+        card.status = "";
+        card.homes = null;
+        ensureCard();
+        renderCard();
+        loadHomes();
+    }
+
     function renderCard() {
         const shell = document.getElementById("explore-street-shell");
         if (!card.open) {
@@ -204,6 +315,11 @@
             return;
         }
         ensureCard().style.display = "block";
+        if (card.mode === "homes") {
+            renderHomes();
+            return;
+        }
+        document.getElementById("est-random").style.display = "";
         document.getElementById("est-title").textContent = tr("🏙️ 公開空間");
         document.getElementById("est-subtitle").textContent = tr("逛逛其他伺服器的客廳");
         const random = document.getElementById("est-random");
@@ -266,6 +382,7 @@
 
     function openCard() {
         card.open = true;
+        card.mode = "directory";
         card.status = "";
         card.spaces = null;
         ensureCard();
@@ -314,20 +431,25 @@
 
     PluginManager.registerCommand(PLUGIN_NAME, "OpenDirectory", () => openCard());
     PluginManager.registerCommand(PLUGIN_NAME, "RandomVisit", () => randomVisit());
+    PluginManager.registerCommand(PLUGIN_NAME, "OpenHomes", () => openHomes());
 
     window.ExploreStreet = Object.freeze({
         openDirectory: openCard,
+        openHomes,
         randomVisit,
         closeCard,
         isCardOpen: () => card.open,
         // 測試與除錯用
         snapshot: () => ({
             open: card.open,
+            mode: card.mode,
             loading: card.loading,
             error: card.error,
             busy: card.busy,
             status: card.status,
             spaces: card.spaces ? card.spaces.map((space) => ({ ...space })) : null,
+            homes: card.homes ? card.homes.map((home) => ({ ...home })) : null,
+            shared: card.shared,
         }),
     });
 })();

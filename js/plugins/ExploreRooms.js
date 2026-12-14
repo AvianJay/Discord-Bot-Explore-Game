@@ -138,6 +138,8 @@
 
     const space = {
         guildId: null,
+        kind: null, // "guild"（伺服器空間）| "home"（個人房間，guildId 是 "u<使用者 id>"）
+        home: null, // 個人房間：{ ownerId, isOwner }
         objects: new Map(), // id -> { id, item_id, x, y, variant, placed_by }
         decor: null, // 後端 _build_space_decor_payload 的內容
         growth: null, // { minutes }：大家在這個空間活動的時間加總
@@ -507,6 +509,13 @@
         renderPanel();
     }
 
+    // --- 個人房間 ---
+    // 只有主人能佈置；跟伺服器綁在一起的家具不能擺：共同成長解鎖的、掛畫與海報（伺服器的表情符號與貼圖）、
+    // 語音看板、自動風琴。紀念品照常（看有沒有拿到）。
+
+    const isHome = () => space.kind === "home";
+    const fitsHere = (item) => !isHome() || item.souvenir || !(item.unlock || item.art || item.voice || item.music);
+
     // --- 紀念品 ---
 
     const isSouvenir = (item) => Boolean(item && item.souvenir);
@@ -641,13 +650,17 @@
                 space.objects.set(normalized.id, normalized);
             }
         }
+        space.kind = data && data.kind === "home" ? "home" : "guild";
+        space.home = isHome() && data.home
+            ? { ownerId: String(data.home.owner_id || ""), isOwner: Boolean(data.home.is_owner) }
+            : null;
         space.decor = data && data.decor ? { ...data.decor } : null;
         // 用聯集：紀念品不會失去，而空間資料可能比剛收到的 souvenir_got 還舊
         if (space.decor && Array.isArray(space.decor.souvenirs)) {
             for (const id of space.decor.souvenirs) ownedSouvenirs.add(String(id));
         }
         space.growth = normalizeGrowth(data && data.growth);
-        space.server = normalizeServer(data && data.server);
+        space.server = isHome() ? homePlate(data.server) : normalizeServer(data && data.server);
         space.visits = normalizeVisits(data && data.visits);
         space.userId = userId != null ? String(userId) : null;
         space.version++;
@@ -667,6 +680,8 @@
         clearSelfSeat();
         pendingSeat = null;
         space.guildId = null;
+        space.kind = null;
+        space.home = null;
         space.objects = new Map();
         space.decor = null;
         space.growth = null;
@@ -1145,6 +1160,16 @@
         };
     }
 
+    /** 個人房間的門牌：後端給主人的名字；查不到名字時也要有門牌。 */
+    function homePlate(server) {
+        const owner = server && server.name ? String(server.name) : "";
+        return {
+            name: owner ? tr("{name} 的房間", { name: owner }) : tr("個人房間"),
+            iconUrl: "",
+            isPublic: false,
+        };
+    }
+
     function normalizeVisits(visits) {
         if (!visits) return null;
         return {
@@ -1183,7 +1208,7 @@
         doorCard.open = true;
         doorCard.status = "";
         renderDoorCard();
-        refreshVisits();
+        if (!isHome()) refreshVisits(); // 個人房間不記誰來過
     }
 
     function closeDoorCard() {
@@ -2503,8 +2528,13 @@
             return;
         }
         let souvenirTab = false;
+        let skipped = false;
         for (const item of catalog.items.values()) {
             if (item.category !== category) continue;
+            if (!fitsHere(item)) {
+                skipped = true;
+                continue;
+            }
             if (isSouvenir(item)) {
                 souvenirTab = true;
                 grid.appendChild(souvenirTile(item, true));
@@ -2520,6 +2550,13 @@
                     ? () => (selected ? selectTool(null) : openArtPicker(item)) // 掛畫、海報：先選圖
                     : () => selectTool(selected ? null : { type: "place", itemId: item.id });
             grid.appendChild(button);
+        }
+        if (skipped) {
+            const note = document.createElement("div");
+            note.id = "ed-home-note";
+            note.textContent = tr("共同成長解鎖的家具、掛畫、海報、語音看板和自動風琴只能擺在伺服器空間");
+            note.style.cssText = "grid-column:1 / -1;font-size:11px;opacity:0.72;padding:4px 2px;line-height:1.5";
+            grid.appendChild(note);
         }
         if (souvenirTab) {
             const note = document.createElement("div");
@@ -2537,11 +2574,11 @@
         panel.style.transform = panelOpen ? "translateX(0)" : "translateX(-12px)";
         panel.style.opacity = panelOpen ? "1" : "0";
         panel.style.pointerEvents = panelOpen ? "auto" : "none";
-        document.getElementById("ed-launcher").title = tr("佈置空間");
+        document.getElementById("ed-launcher").title = isHome() ? tr("佈置房間") : tr("佈置空間");
         if (!panelOpen) return;
 
         const decor = space.decor || {};
-        document.getElementById("ed-title").textContent = tr("🪑 佈置空間");
+        document.getElementById("ed-title").textContent = isHome() ? tr("🪑 佈置房間") : tr("🪑 佈置空間");
         document.getElementById("ed-count").textContent = decor.can_manage
             ? tr("{count} / {limit} 件", { count: space.objects.size, limit: decor.space_limit })
             : tr("你放了 {count} / {limit} 件", { count: myObjectCount(), limit: decor.member_limit });
@@ -2576,7 +2613,7 @@
         document.getElementById("ed-tool").textContent = status;
 
         const memberRow = document.getElementById("ed-member-row");
-        memberRow.style.display = decor.can_manage ? "flex" : "none";
+        memberRow.style.display = decor.can_manage && !isHome() ? "flex" : "none";
         document.getElementById("ed-member").checked = Boolean(decor.member_decor);
         document.getElementById("ed-member-label").textContent =
             tr("開放成員佈置（每人最多 {count} 件）", { count: decor.member_limit });
@@ -3098,7 +3135,9 @@
 
         const server = space.server || { name: "", iconUrl: "", isPublic: false };
         document.getElementById("ex-name").textContent = server.name;
-        document.getElementById("ex-kind").textContent = server.isPublic ? tr("公開空間：其他伺服器的人也能來參觀") : tr("成員限定的空間");
+        document.getElementById("ex-kind").textContent = isHome()
+            ? (space.home && space.home.isOwner ? tr("你的個人房間：只有你能佈置") : tr("個人房間：只有主人能佈置"))
+            : server.isPublic ? tr("公開空間：其他伺服器的人也能來參觀") : tr("成員限定的空間");
         const icon = document.getElementById("ex-icon");
         const fallback = document.getElementById("ex-icon-fallback");
         if (server.iconUrl) {
@@ -3111,12 +3150,19 @@
             fallback.style.display = "inline";
         }
 
-        const visits = space.visits || normalizeVisits({});
-        document.getElementById("ex-heading").textContent =
-            tr("👣 最近 {days} 天來過的人", { days: visits.keepDays });
         const list = document.getElementById("ex-list");
         list.textContent = "";
         const note = document.getElementById("ex-note");
+        document.getElementById("ex-hide-row").style.display = isHome() ? "none" : "flex";
+        if (isHome()) {
+            document.getElementById("ex-heading").textContent = tr("🔑 誰能來");
+            note.textContent = tr("和房間主人一起開著這個 Activity 的人都能來，房間不會出現在公開目錄裡。從大廳的房間門可以回到自己的房間。");
+            document.getElementById("ex-status").textContent = "";
+            return;
+        }
+        const visits = space.visits || normalizeVisits({});
+        document.getElementById("ex-heading").textContent =
+            tr("👣 最近 {days} 天來過的人", { days: visits.keepDays });
         if (!visits.canSee) {
             note.textContent = tr("你是來參觀的訪客。最近來過的人只有這個伺服器的成員看得到。");
         } else {
@@ -3304,6 +3350,8 @@
         wallAt: (x, y) => isWallFace(Number(x), Number(y)),
         snapshot: () => ({
             guildId: space.guildId,
+            kind: space.kind,
+            plate: space.server ? space.server.name : null,
             souvenirs: [...ownedSouvenirs],
             souvenirToast: souvenirToast.last,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
