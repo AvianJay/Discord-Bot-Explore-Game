@@ -69,6 +69,7 @@
     { "id": "souvenir_signpost", "name": "旅人路標", "category": "souvenir", "sheet": "Outside_B", "sx": 9, "sy": 1, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "第一次去別的伺服器的空間作客" },
     { "id": "souvenir_hoodie_bear", "name": "連帽熊玩偶", "category": "souvenir", "sheet": "Inside_C", "sx": 2, "sy": 14, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "兩週內摸過 3 個不同空間的吉祥物" },
     { "id": "souvenir_cherry_pie", "name": "慶祝櫻桃派", "category": "souvenir", "sheet": "Inside_C", "sx": 7, "sy": 6, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "吉祥物長大的時候剛好在場" },
-    { "id": "souvenir_snowman", "name": "雪人", "category": "souvenir", "sheet": "Outside_B", "sx": 8, "sy": 11, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "2026 冬季活動期間（12/15～1/4），在空間裡和別人一起待著" }
+    { "id": "souvenir_snowman", "name": "雪人", "category": "souvenir", "sheet": "Outside_B", "sx": 8, "sy": 11, "w": 1, "h": 1, "fw": 1, "fh": 1, "souvenir": true, "how": "2026 冬季活動期間（12/15～1/4），在空間裡和別人一起待著" },
+    { "id": "souvenir_metal_pipe", "name": "金屬管", "category": "souvenir", "sheet": "Outside_B", "sx": 8, "sy": 0, "w": 1, "h": 2, "fw": 1, "fh": 1, "souvenir": true, "how": "在管子世界完成第一章，讓迷因大魔王回去睡覺" }
   ]
 }

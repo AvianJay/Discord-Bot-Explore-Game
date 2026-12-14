@@ -147,8 +147,11 @@
     const SAVABLE_SWITCH_IDS = [
         STORY_INTRO_DONE_SWITCH
     ];
+    // 第一章村莊任務的進度（伺服器端白名單 EXPLORE_SAVE_ALLOWED_VARIABLE_IDS 要列同樣的編號）：
+    // 13 鼠患、14 快遞（0 沒接、1 接了、2 辦完等回報）、15 高麗菜（1 接了）、16 高麗菜線索（位元 1 菜園、2 門口、4 木桶）。
+    // 17 是找線索時算數量用的暫存，不存。
     const SAVABLE_VARIABLE_IDS = [
-        // Add variable IDs here, for example: 1, 2, 3
+        13, 14, 15, 16
     ];
 
     // State
