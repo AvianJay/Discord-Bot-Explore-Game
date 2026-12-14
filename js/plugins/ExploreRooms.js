@@ -60,6 +60,12 @@
  * 面向它按確定鍵或點它，打開卡片看每個頻道裡有誰（現在也在房間裡的標「在這裡」）。
  * 伺服器只把每個人在 Discord 看得到的頻道送給他（space_voice），其他伺服器的訪客看不到名單；
  * 空間裡有語音看板才會送。管理員可以在卡片裡關掉（decor_settings 的 voice_board）。
+ *
+ * 紀念品：目錄裡 souvenir: true 的物品，個人持有、不能交易（後端的 explore_inventory）。
+ * 從大家本來就在做的事拿到（目錄的 how 是取得方式）；拿到時畫面上方跳出卡片（souvenir_got）。
+ * 佈置面板的「紀念品」分頁列出全部：還沒拿到的變灰、點了說明怎麼拿；拿到的可以擺，
+ * 每人在同一個空間只能擺一件，佔成員的個人額度。沒有佈置權限的人在成長卡片裡看自己的收藏。
+ * 面向或點擺好的紀念品，提示列說明它是什麼、怎麼拿到的。
  */
 
 (() => {
@@ -98,6 +104,8 @@
         no_emoji: N_("先選一個表情符號"),
         unknown_sticker: N_("找不到這張貼圖，可能已經被刪掉了"),
         no_sticker: N_("先選一張貼圖"),
+        not_owned: N_("你還沒有這個紀念品"),
+        souvenir_placed: N_("你的這個紀念品已經擺在這裡了"),
     };
 
     const SEAT_MESSAGES = {
@@ -125,6 +133,8 @@
 
     let catalog = null; // { categories: [{id, name}], items: Map<id, item> }
     let catalogPromise = null;
+    // 自己有哪些紀念品（item id）。跟著人走、不跟著空間：離開空間不清掉，在大廳拿到的也記得
+    let ownedSouvenirs = new Set();
 
     const space = {
         guildId: null,
@@ -266,7 +276,10 @@
                 art, // "emoji"（掛畫）| "sticker"（貼圖海報）| null
                 voice: Boolean(entry.voice), // 語音看板（遊戲自己畫）
                 layers: normalizeLayers(entry.layers),
-                unlock: Math.max(0, Number(entry.unlock) || 0), // 小時；0 = 一開始就能擺
+                // 小時；0 = 一開始就能擺。紀念品看的是有沒有拿到，不看解鎖（和後端一樣）
+                unlock: entry.souvenir ? 0 : Math.max(0, Number(entry.unlock) || 0),
+                souvenir: Boolean(entry.souvenir),
+                how: entry.how ? String(entry.how) : "", // 紀念品的取得方式（zh-TW 原文）
             });
         }
         const categories = ((raw && raw.categories) || [])
@@ -494,6 +507,123 @@
         renderPanel();
     }
 
+    // --- 紀念品 ---
+
+    const isSouvenir = (item) => Boolean(item && item.souvenir);
+    const ownsSouvenir = (item) => ownedSouvenirs.has(item.id);
+    const souvenirItems = () => (catalog ? [...catalog.items.values()].filter(isSouvenir) : []);
+
+    /** 自己已經把這件紀念品擺在這個空間了嗎（每人每個空間一件）。 */
+    function placedHere(item) {
+        for (const object of space.objects.values()) if (object.item_id === item.id && isMine(object)) return true;
+        return false;
+    }
+
+    function souvenirTitle(item, owned, here) {
+        const name = tr(item.name);
+        const how = item.how ? tr(item.how) : "";
+        if (!owned) return tr("「{name}」還沒拿到。取得方式：{how}", { name, how });
+        if (here) return tr("「{name}」已經擺在這個空間了", { name });
+        return tr("紀念品「{name}」。取得方式：{how}", { name, how });
+    }
+
+    /** 紀念品的一格。placeable：在佈置面板裡，拿到而且這裡還沒擺的可以選；不然點了只說明。 */
+    function souvenirTile(item, placeable) {
+        const owned = ownsSouvenir(item);
+        const here = owned && placedHere(item);
+        const selected = Boolean(placeable && tool && tool.type === "place" && tool.itemId === item.id);
+        const button = itemTile(item, !owned, selected, !owned ? "🔒" : here ? tr("已擺放") : "");
+        button.dataset.souvenir = !owned ? "locked" : here ? "placed" : "owned";
+        if (here) button.style.opacity = "0.6";
+        button.title = souvenirTitle(item, owned, here);
+        button.onclick = placeable && owned && !here
+            ? () => selectTool(selected ? null : { type: "place", itemId: item.id })
+            : () => hint(button.title);
+        return button;
+    }
+
+    /** 擺好的紀念品（看佔地格）。 */
+    function souvenirAt(x, y) {
+        const object = objectAtCell(x, y);
+        return isSouvenir(itemOf(object)) ? object : null;
+    }
+
+    /** 面向或點擺好的紀念品：提示列說明它是什麼、怎麼拿到的。 */
+    function tryLookAtSouvenir(x, y) {
+        if (!isSpaceActive() || isCapturingInput()) return false;
+        const object = souvenirAt(x, y);
+        if (!object) return false;
+        const item = itemOf(object);
+        const params = { name: tr(item.name), how: item.how ? tr(item.how) : "" };
+        hint(isMine(object)
+            ? tr("你的紀念品「{name}」。取得方式：{how}", params)
+            : tr("有人帶來的紀念品「{name}」。取得方式：{how}", params));
+        return true;
+    }
+
+    const souvenirToast = { queue: [], timer: null, last: null };
+
+    /** 伺服器說拿到了一件紀念品（只送給拿到的人）。 */
+    function onSouvenir(data) {
+        const itemId = data && data.item_id ? String(data.item_id) : "";
+        if (!itemId) return;
+        ownedSouvenirs.add(itemId);
+        renderPanel();
+        renderGrowthCard();
+        Promise.resolve(catalog || loadCatalog()).then(() => {
+            if (!catalog || !catalog.items.has(itemId)) return;
+            souvenirToast.queue.push(itemId);
+            if (!souvenirToast.timer) showNextSouvenir();
+        });
+    }
+
+    /** 畫面上方的卡片，一次一件，各停 6 秒。 */
+    function showNextSouvenir() {
+        let toast = document.getElementById("explore-souvenir-toast");
+        const itemId = souvenirToast.queue.shift();
+        if (!itemId) {
+            souvenirToast.timer = null;
+            if (toast) toast.style.opacity = "0";
+            return;
+        }
+        if (!toast) {
+            toast = document.createElement("div");
+            toast.id = "explore-souvenir-toast";
+            toast.style.cssText = [
+                "position:fixed", "left:50%", "top:14px", "transform:translateX(-50%)", "z-index:10003",
+                "display:flex", "align-items:center", "gap:12px", "padding:10px 16px 10px 12px", "border-radius:12px",
+                "background:rgba(34,28,20,0.94)", "border:1px solid rgba(255,214,120,0.65)",
+                "box-shadow:0 6px 18px rgba(0,0,0,0.45)", "color:#fff", "font-family:sans-serif",
+                "max-width:min(92vw, 380px)", "pointer-events:none", "transition:opacity 0.3s", "opacity:0",
+            ].join(";");
+            document.body.appendChild(toast);
+        }
+        const item = catalog.items.get(itemId);
+        souvenirToast.last = itemId;
+        toast.dataset.item = itemId;
+        toast.textContent = "";
+        toast.appendChild(thumbElement(item));
+        const text = document.createElement("div");
+        const title = document.createElement("div");
+        title.style.cssText = "font-weight:700;font-size:13px;color:#ffd678";
+        title.textContent = tr("🎁 拿到紀念品「{name}」", { name: tr(item.name) });
+        const how = document.createElement("div");
+        how.style.cssText = "font-size:11px;opacity:0.85;margin-top:3px;line-height:1.45";
+        how.textContent = item.how ? tr("取得方式：{how}", { how: tr(item.how) }) : "";
+        const tip = document.createElement("div");
+        tip.style.cssText = "font-size:11px;opacity:0.7;margin-top:2px;line-height:1.45";
+        tip.textContent = canDecorate()
+            ? tr("打開佈置面板的「紀念品」分頁就能擺出來")
+            : tr("在你能佈置的空間就能擺出來");
+        text.append(title, how, tip);
+        toast.appendChild(text);
+        requestAnimationFrame(() => (toast.style.opacity = "1"));
+        souvenirToast.timer = setTimeout(() => {
+            toast.style.opacity = "0";
+            souvenirToast.timer = setTimeout(showNextSouvenir, 400);
+        }, 6000);
+    }
+
     // --- DiscordExplore 呼叫的介面 ---
 
     function setSpace(guildId, data, userId) {
@@ -512,6 +642,10 @@
             }
         }
         space.decor = data && data.decor ? { ...data.decor } : null;
+        // 用聯集：紀念品不會失去，而空間資料可能比剛收到的 souvenir_got 還舊
+        if (space.decor && Array.isArray(space.decor.souvenirs)) {
+            for (const id of space.decor.souvenirs) ownedSouvenirs.add(String(id));
+        }
         space.growth = normalizeGrowth(data && data.growth);
         space.server = normalizeServer(data && data.server);
         space.visits = normalizeVisits(data && data.visits);
@@ -555,6 +689,8 @@
         const object = normalizeObject(data.object);
         space.objects.set(object.id, object);
         space.version++;
+        // 紀念品每個空間只能擺一件：自己剛擺好的那件就不再拿在手上
+        if (tool && tool.type === "place" && tool.itemId === object.item_id && isMine(object) && isSouvenir(itemOf(object))) tool = null;
         renderPanel();
     }
 
@@ -1176,13 +1312,15 @@
         if (!Input.isTriggered("ok")) return false;
         const x = $gameMap.roundXWithDirection(this.x, this.direction());
         const y = $gameMap.roundYWithDirection(this.y, this.direction());
-        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y) || tryOpenVoiceBoard(x, y) || tryLookAtPainting(x, y);
+        return trySit(x, y) || tryOpenBoard(x, y) || tryOpenJukebox(x, y) || tryOpenDoorPlate(x, y) || tryOpenVoiceBoard(x, y)
+            || tryLookAtPainting(x, y) || tryLookAtSouvenir(x, y);
     };
 
     // 點座位、留言簿、自動風琴或門牌：走到旁邊、面向它時坐下或打開
     const _Game_Player_triggerTouchActionD2 = Game_Player.prototype.triggerTouchActionD2;
     Game_Player.prototype.triggerTouchActionD2 = function (x2, y2) {
-        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2) || tryOpenVoiceBoard(x2, y2) || tryLookAtPainting(x2, y2)) {
+        if (trySit(x2, y2) || tryOpenBoard(x2, y2) || tryOpenJukebox(x2, y2) || tryOpenDoorPlate(x2, y2) || tryOpenVoiceBoard(x2, y2)
+            || tryLookAtPainting(x2, y2) || tryLookAtSouvenir(x2, y2)) {
             $gameTemp.clearDestination();
             return true;
         }
@@ -1274,6 +1412,11 @@
         if (!item) return;
         if (!isUnlocked(item)) {
             hint(tr(MESSAGES.locked));
+            return;
+        }
+        if (isSouvenir(item) && (!ownsSouvenir(item) || placedHere(item))) {
+            hint(tr(ownsSouvenir(item) ? MESSAGES.souvenir_placed : MESSAGES.not_owned));
+            selectTool(null);
             return;
         }
         const anchor = anchorForTap(item, tx, ty);
@@ -2230,8 +2373,11 @@
     const lockedTitle = (item) =>
         tr("「{name}」要等大家在這裡累積 {hours} 小時才會解鎖", { name: tr(item.name), hours: item.unlock });
 
-    /** 家具格子裡的一格：還沒解鎖的變灰並標上要累積的小時數。title 與點下去的動作由呼叫端決定。 */
-    function itemTile(item, locked, selected) {
+    /**
+     * 家具格子裡的一格：還沒解鎖的變灰並標上要累積的小時數（tag 可以換成別的字）。
+     * title 與點下去的動作由呼叫端決定。
+     */
+    function itemTile(item, locked, selected, tag = locked ? `🔒${item.unlock}` : "") {
         const button = document.createElement("button");
         button.dataset.item = item.id;
         if (locked) button.dataset.locked = "1";
@@ -2245,12 +2391,12 @@
         const thumb = thumbElement(item);
         if (locked) thumb.style.filter = "grayscale(1) brightness(0.5)";
         button.appendChild(thumb);
-        if (locked) {
+        if (tag) {
             // 數字是要累積的小時數；完整說明在 title 與點下去的提示
-            const tag = document.createElement("span");
-            tag.textContent = `🔒${item.unlock}`;
-            tag.style.cssText = "position:absolute;left:0;right:0;bottom:1px;font-size:10px;line-height:12px;color:#fff;text-shadow:0 1px 2px #000;text-align:center;white-space:nowrap;pointer-events:none";
-            button.appendChild(tag);
+            const label = document.createElement("span");
+            label.textContent = tag;
+            label.style.cssText = "position:absolute;left:0;right:0;bottom:1px;font-size:10px;line-height:12px;color:#fff;text-shadow:0 1px 2px #000;text-align:center;white-space:nowrap;pointer-events:none";
+            button.appendChild(label);
         }
         return button;
     }
@@ -2356,8 +2502,14 @@
             renderArtPicker(grid);
             return;
         }
+        let souvenirTab = false;
         for (const item of catalog.items.values()) {
             if (item.category !== category) continue;
+            if (isSouvenir(item)) {
+                souvenirTab = true;
+                grid.appendChild(souvenirTile(item, true));
+                continue;
+            }
             const selected = Boolean(tool && tool.type === "place" && tool.itemId === item.id);
             const locked = !isUnlocked(item);
             const button = itemTile(item, locked, selected);
@@ -2368,6 +2520,13 @@
                     ? () => (selected ? selectTool(null) : openArtPicker(item)) // 掛畫、海報：先選圖
                     : () => selectTool(selected ? null : { type: "place", itemId: item.id });
             grid.appendChild(button);
+        }
+        if (souvenirTab) {
+            const note = document.createElement("div");
+            note.id = "ed-souvenir-note";
+            note.textContent = tr("紀念品是你自己的：拿到之後，每個你能佈置的空間都可以各擺一件");
+            note.style.cssText = "grid-column:1 / -1;font-size:11px;opacity:0.72;padding:4px 2px;line-height:1.5";
+            grid.appendChild(note);
         }
     }
 
@@ -2484,6 +2643,8 @@
   </div>
   <div id="eg-grid" style="display:grid;grid-template-columns:repeat(5, 1fr);gap:6px"></div>
   <div id="eg-about" style="font-size:11px;opacity:0.72;margin-top:8px;line-height:1.5"></div>
+  <div id="eg-souvenir-title" style="font-weight:700;font-size:12px;margin:12px 0 6px"></div>
+  <div id="eg-souvenirs" style="display:grid;grid-template-columns:repeat(5, 1fr);gap:6px"></div>
 </div>
 <button id="eg-launcher" style="${DOCK_LAUNCHER_STYLE}">
   <span style="${DOCK_ICON_STYLE}">🌱</span>
@@ -2533,6 +2694,14 @@
             button.onclick = () => hint(button.title);
             grid.appendChild(button);
         }
+        // 自己的紀念品：這裡不能佈置，只能看收藏和取得方式
+        const souvenirs = souvenirItems();
+        document.getElementById("eg-souvenir-title").textContent = souvenirs.length
+            ? tr("🎁 你的紀念品（{count} / {total}）", { count: souvenirs.filter(ownsSouvenir).length, total: souvenirs.length })
+            : "";
+        const shelf = document.getElementById("eg-souvenirs");
+        shelf.textContent = "";
+        for (const item of souvenirs) shelf.appendChild(souvenirTile(item, false));
     }
 
     function refreshGrowthCard() {
@@ -3113,6 +3282,7 @@
         onSpaceGrowth,
         onSpaceMusic,
         onSpaceVoice,
+        onSouvenir,
         closePanel,
         closeBoard,
         closeJukebox,
@@ -3130,9 +3300,12 @@
         doorPlateAt: (x, y) => doorPlateAt(Number(x), Number(y)),
         paintingAt: (x, y) => Boolean(paintingAt(Number(x), Number(y))),
         voiceBoardAt: (x, y) => Boolean(voiceBoardAt(Number(x), Number(y))),
+        souvenirAt: (x, y) => Boolean(souvenirAt(Number(x), Number(y))),
         wallAt: (x, y) => isWallFace(Number(x), Number(y)),
         snapshot: () => ({
             guildId: space.guildId,
+            souvenirs: [...ownedSouvenirs],
+            souvenirToast: souvenirToast.last,
             objects: [...space.objects.values()].map((object) => ({ ...object })),
             decor: space.decor ? { ...space.decor } : null,
             growth: space.growth ? { ...space.growth } : null,
