@@ -100,6 +100,7 @@
         locked: N_("這件家具還沒解鎖"),
         not_wall: N_("掛畫只能掛在牆面上"),
         not_wall_poster: N_("海報只能貼在牆面上"),
+        not_wall_item: N_("這個要掛在牆面上"),
         unknown_emoji: N_("找不到這個表情符號，可能已經被刪掉了"),
         no_emoji: N_("先選一個表情符號"),
         unknown_sticker: N_("找不到這張貼圖，可能已經被刪掉了"),
@@ -1503,9 +1504,12 @@
         selectTool({ type: "move" });
     }
 
-    /** 擺放、移動被拒絕的原因；海報有自己的「只能貼在牆面上」。 */
+    /** 擺放、移動被拒絕的原因；不在牆面上時，掛畫、海報和其他掛在牆上的東西（語音看板、新春掛飾）各說各的。 */
     function problemText(problem, item) {
-        return tr(MESSAGES[problem === "not_wall" && item && item.art === "sticker" ? "not_wall_poster" : problem]);
+        if (problem === "not_wall" && item && item.art !== "emoji") {
+            return tr(MESSAGES[item.art === "sticker" ? "not_wall_poster" : "not_wall_item"]);
+        }
+        return tr(MESSAGES[problem]);
     }
 
     function selectTool(next) {
