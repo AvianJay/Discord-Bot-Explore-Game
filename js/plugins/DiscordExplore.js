@@ -1011,6 +1011,7 @@
         socket.on('mascot_error', (data) => mascotHook('onError', data));
         socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
         socket.on('space_voice', (data) => roomsHook('onSpaceVoice', data));
+        socket.on('souvenir_got', (data) => roomsHook('onSouvenir', data));
 
         // Chat events
         socket.on('chat_message', (data) => {
