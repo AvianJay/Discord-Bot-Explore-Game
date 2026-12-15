@@ -93,6 +93,11 @@
         { id: "clang", text: N_("鏘——"), from: N_("首映會的最後一行") },
         { id: "lorem", text: N_("Lorem ipsum dolor sit amet."), from: N_("還沒寫台詞的 NPC，後室") },
         { id: "still_in_dev", text: N_("這個酷酷的東西還在開發階段。"), from: N_("第一版的 NPC，後室") },
+        { id: "student24", text: N_("二十四歲，是學生。"), from: N_("先輩，大草原") },
+        { id: "yarimasune", text: N_("壓力馬斯內！"), from: N_("先輩，大草原") },
+        { id: "black_tea", text: N_("請喝紅茶。"), from: N_("先輩的茶壺，大草原") },
+        { id: "stinky", text: N_("這麼臭的東西還有存在的必要嗎？"), from: N_("大草原的紅茶壺") },
+        { id: "ahhh", text: N_("哼、哼、哼……啊啊啊啊啊——！！"), from: N_("先輩的吶喊，大草原") },
     ];
     const CARD_BITS = new Map(CARDS.map((card, index) => [card.id, index]));
 
@@ -101,7 +106,7 @@
     const SAMPLES = {
         band: { se: "Chime2", base: 100, melodic: true, label: N_("迷路中！！！！！的演出") },
         temple: { se: "Knock", base: 100, melodic: false, label: N_("木魚的「叩」") },
-        number: { se: "Coin", base: 90, melodic: true, label: N_("「證畢！」") },
+        number: { se: "Coin", base: 90, melodic: true, label: N_("先輩的「證畢！」") },
         laugh: { se: "Laugh", base: 100, melodic: false, label: N_("大草原的笑聲") },
         cats: { se: "Cat", base: 100, melodic: true, label: N_("哈基米的合唱") },
     };
@@ -122,6 +127,8 @@
         that_song: { se: "Bell3", base: 100, step: 18, notes: [0, 3, 7, 5, 3, 2, 0, null, -2, 0, null, null] },
         // 三隻哈基米
         cat_choir: { se: "Cat", base: 100, step: 14, notes: [0, 4, 7, null, [0, 4, 7], null, null] },
+        // 二十四歲先輩的吶喊（音MAD 素材）
+        senpai: { se: "Monster3", base: 100, step: 11, notes: [0, null, 2, null, 4, 7, 10, 12, null] },
     };
 
     const state = {
@@ -332,7 +339,7 @@
     const SAMPLE_CROWD = {
         band: [N_("樂團還在嗎"), N_("一輩子！"), N_("不是那首歌吧……")],
         temple: [N_("功德 +1"), N_("功德 +1"), N_("木魚當大鼓 太神了")],
-        number: [N_("證畢！"), N_("數學老師在哭"), N_("114514（不問出處）")],
+        number: [N_("壓力馬斯內！"), N_("哼哼啊啊啊啊啊"), N_("1145141919810"), N_("這麼臭的音軌還有存在的必要嗎"), N_("好時代，來臨罷")],
         laugh: [N_("www"), N_("wwwwwwww"), N_("大草原不可避")],
         cats: [N_("哈基米哈基米"), N_("喵喵喵喵"), N_("貓也有版權嗎")],
     };
@@ -373,6 +380,7 @@
             const key = SAMPLE_KEYS[slotIndex];
             const sample = SAMPLES[key];
             scheduleNotes(sample, SECTIONS[section].notes, STEP_FRAMES, at);
+            if (key === "number") schedule(at + sectionFrames - STEP_FRAMES * 2, () => playSe("Monster3", 112, 55));
             if (section === 2) comments.push({ at: at - 70, text: N_("前方高能！！！"), big: true, color: "#ff6b6b" });
             const extra = SAMPLE_CROWD[key];
             comments.push({ at: at + 10, text: extra[section % extra.length], color: "#9fe8ff" });
