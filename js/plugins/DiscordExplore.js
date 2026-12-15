@@ -131,6 +131,8 @@
         11: N_("村莊"),
         12: N_("旅館"),
         14: N_("賭場"),
+        15: N_("職人的帳篷"),
+        16: N_("後室"),
     });
 
     // 不加入任何房間的地圖 ID（等待室、過場動畫等）
@@ -150,8 +152,11 @@
     // 第一章村莊任務的進度（伺服器端白名單 EXPLORE_SAVE_ALLOWED_VARIABLE_IDS 要列同樣的編號）：
     // 13 鼠患、14 快遞（0 沒接、1 接了、2 辦完等回報）、15 高麗菜（1 接了）、16 高麗菜線索（位元 1 菜園、2 門口、4 木桶）。
     // 17 是找線索時算數量用的暫存，不存。
+    // 第二章（ExploreRemix.js 與地圖事件）：18 主線、19 樂團、20 台詞卡、21 功德、22 數字論證、23 找到的貓、
+    // 24 笑聲、25 其他小事、27 首映會剪的那一段。26 是算數量用的暫存，不存。
     const SAVABLE_VARIABLE_IDS = [
-        13, 14, 15, 16
+        13, 14, 15, 16,
+        18, 19, 20, 21, 22, 23, 24, 25, 27
     ];
 
     // State
@@ -261,6 +266,17 @@
             mascot[name](...args);
         } catch (error) {
             console.error(`[ExploreMascot] ${name} failed`, error);
+        }
+    }
+
+    // 第二章（ExploreRemix.js）：大草原的草跟著聊天裡的笑聲長
+    function remixHook(name, ...args) {
+        const remix = window.ExploreRemix;
+        if (!remix || typeof remix[name] !== "function") return;
+        try {
+            remix[name](...args);
+        } catch (error) {
+            console.error(`[ExploreRemix] ${name} failed`, error);
         }
     }
 
@@ -1080,6 +1096,7 @@
             if (data.source !== 'discord') {
                 showChatBubble(String(data.user_id), data.text);
             }
+            remixHook('onChat', data);
         });
 
         socket.on('chat_history', (data) => {
@@ -1562,8 +1579,14 @@
         const text = String(input.value || '').trim();
         if (!text) return;
         input.value = '';
+        sendChatText(text);
+    }
+
+    function sendChatText(text) {
         if (isDevMode) {
             _appendChatMessageDOM({ user_id: myUserId, name: myName || 'Dev', text, level: myLevel }, { silent: true });
+            showChatBubble(String(myUserId), text);
+            remixHook('onChat', { user_id: myUserId, text });
             return;
         }
         safeEmit('chat_send', { guild_id: currentGuildId, text });
@@ -1702,6 +1725,7 @@
 
     // --- Quests (server-verified, one-time) ---
     // 開關對應:11=鼠患 12=快遞 13=高麗菜 14=Boss出現(前置全完成) 15=Boss討伐
+    // 第二章:21=樂團 22=木魚 23=數字論證 24=笑聲 25=哈基米 26=首映會 27=首映會可以開始(五個素材都拿到)
     // 變數對應:11=本次獎勵全域幣 12=本次獎勵XP
 
     const QUEST_SWITCH_MAP = {
@@ -1709,11 +1733,21 @@
         vill_delivery: 12,
         vill_cabbage: 13,
         vill_boss: 15,
+        ch2_band: 21,
+        ch2_temple: 22,
+        ch2_number: 23,
+        ch2_laugh: 24,
+        ch2_cats: 25,
+        ch2_finale: 26,
     };
     const QUEST_BOSS_READY_SWITCH = 14;
+    const QUEST_FINALE_READY_SWITCH = 27;
     const QUEST_REWARD_COIN_VAR = 11;
     const QUEST_REWARD_XP_VAR = 12;
     const VILL_BOSS_PREREQS = ["vill_rat", "vill_delivery", "vill_cabbage"];
+    const CH2_FINALE_PREREQS = ["ch2_band", "ch2_temple", "ch2_number", "ch2_laugh", "ch2_cats"];
+    // 大草原、村莊、旅館、職人的帳篷、後室：重開遊戲可能直接回到其中一張
+    const QUEST_SYNC_MAPS = new Set([10, 11, 12, 15, 16]);
 
     function applyQuestStateToSwitches(state) {
         if (!$gameSwitches || !state) return;
@@ -1725,14 +1759,19 @@
             ? !!state.vill_boss_ready
             : VILL_BOSS_PREREQS.every(q => completed.has(q));
         $gameSwitches.setValue(QUEST_BOSS_READY_SWITCH, bossReady);
+        const finaleReady = state.ch2_finale_ready != null
+            ? !!state.ch2_finale_ready
+            : CH2_FINALE_PREREQS.every(q => completed.has(q));
+        $gameSwitches.setValue(QUEST_FINALE_READY_SWITCH, finaleReady);
     }
 
     async function syncQuestSwitches() {
         if (isDevMode) {
-            // 開發模式:由目前開關推算 Boss ready
+            // 開發模式:由目前開關推算 Boss ready、首映會 ready
             if ($gameSwitches) {
                 const ready = [11, 12, 13].every(id => $gameSwitches.value(id));
                 $gameSwitches.setValue(QUEST_BOSS_READY_SWITCH, ready);
+                $gameSwitches.setValue(QUEST_FINALE_READY_SWITCH, [21, 22, 23, 24, 25].every(id => $gameSwitches.value(id)));
             }
             return;
         }
@@ -3364,8 +3403,8 @@
 
         applySpaceTiles();
 
-        // 進入村莊地圖時自動同步任務狀態(開關 11-15)
-        if ($gameMap && $gameMap.mapId() === 11) {
+        // 進入管子世界的劇情地圖時自動同步任務狀態(開關 11-15、21-27)
+        if ($gameMap && QUEST_SYNC_MAPS.has($gameMap.mapId())) {
             syncQuestSwitches();
         }
 
@@ -3781,6 +3820,11 @@
         hint: (message, duration) => showHint(message, duration),
         // 拜年（ExploreSeason.js）：在這個人頭上冒出一句話，和聊天的氣泡一樣
         bubble: (userId, text) => showChatBubble(String(userId), String(text || '')),
+        // 台詞卡（ExploreRemix.js）：用一句台詞回覆聊天室，和自己打字送出一樣（伺服器一樣會過濾、限速）
+        sendChat: (text) => {
+            const value = String(text || '').trim().slice(0, 200);
+            if (value) sendChatText(value);
+        },
         closeEditor: () => {
             if (!isEditMode) return;
             isEditMode = false;
