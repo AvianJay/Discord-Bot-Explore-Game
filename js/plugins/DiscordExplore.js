@@ -189,6 +189,7 @@
     let myName = null;
     let myLevel = null;
     let pendingSpaceTiles = null; // [{x,y,z,tile_id}]
+    let spaceLoad = null;         // 當前快照請求；換房、重連時舊回應都失效
     let pendingLoadedSaveContext = null;
 
     // Editor State
@@ -577,12 +578,10 @@
 
         const guildIdParam = urlParams.get('guild_id');
         if (guildIdParam) {
-            currentGuildId = guildIdParam;
-            isWorldMap = false;
+            setCurrentRoom(guildIdParam);
             console.log("Guild ID from query param:", currentGuildId);
         } else {
-            isWorldMap = true;
-            currentGuildId = 'world';
+            setCurrentRoom('world');
             console.log("No Guild ID provided, loading World Map");
         }
 
@@ -608,8 +607,7 @@
     function applyLanding(session) {
         const landing = session && session.landing;
         if (!landing || landing.kind !== "home" || !isHomeRoom(landing.room)) return;
-        currentGuildId = String(landing.room);
-        isWorldMap = false;
+        setCurrentRoom(landing.room);
         const ownerName = landing.owner && landing.owner.name ? String(landing.owner.name) : "";
         currentGuildName = homeTitle(ownerName);
     }
@@ -624,8 +622,7 @@
         if (detectDevMode()) {
             myUserId = "dev_user";
             myName = "Developer";
-            isWorldMap = true;
-            currentGuildId = 'world';
+            setCurrentRoom('world');
             HintBar.show(tr("開發模式"));
             if (switchId) $gameSwitches.setValue(switchId, true);
             return;
@@ -650,7 +647,7 @@
             await localeReady;
             // 聊天室與地圖編輯器可能在語言確定前就建好了（Socket 比字串表早到），換成玩家的語言
             applyStaticText(document);
-            loadStoryFlags(session);
+            await loadStoryFlags(session);
             ensureMusicStatePolling();
             fetchMusicState();
             // 在這裡登記而不是在連上 Socket 時：Socket 可能比 ExploreTelemetry 這個 plugin 更早就緒
@@ -905,10 +902,14 @@
             auth: (cb) => cb({ token: exploreAuthToken, platform: getClientPlatform() })
         });
 
+        let connectedOnce = false;
+        let refreshOnJoin = null;
         socket.on('connect', () => {
             console.log("Socket connected");
             socketAuthRetryCount = 0;
             // 重連時自動重新加入房間（首次連線在等待室不加入）
+            refreshOnJoin = connectedOnce && !isWorldMap ? currentGuildId : null;
+            connectedOnce = true;
             emitJoinCurrentGuild();
             fetchMusicState();
             sendLoginTelemetry();
@@ -931,11 +932,17 @@
         });
 
         socket.on('joined', (data) => {
+            if (!data || String(data.guild_id) !== currentGuildId) return;
             myUserId = data.user_id;
             if (data.level != null) myLevel = Number(data.level);
             if (data.skin_id != null) applySkinToSelf(data.skin_id);
             roomsHook('onJoined');
             statusHook('onJoined', data);
+            if (refreshOnJoin === currentGuildId && getCurrentMapId() === MAP_SPACE) {
+                // 已重新訂閱房間，這時補抓才不會漏掉斷線期間的異動；不清除座位。
+                fetchMapData(true);
+            }
+            refreshOnJoin = null;
         });
 
         socket.on('room_state', (data) => {
@@ -1023,8 +1030,7 @@
             } else {
                 return;
             }
-            currentGuildId = 'world';
-            isWorldMap = true;
+            setCurrentRoom('world');
             decideMapToLoad();
         });
 
@@ -1052,31 +1058,35 @@
             }
         });
 
-        socket.on('map_edited', (data) => {
-            // data: { guild_id, x, y, z, tile_id }
-            if ($gameMap && typeof $gameMap.setNormalTile === 'function') {
-                $gameMap.setNormalTile(data.x, data.y, data.z, Number(data.tile_id));
+        // 快照載入中收到的異動依序接在快照之後，避免較舊的 HTTP 回應蓋掉即時更新。
+        const onSpaceChange = (event, apply) => socket.on(event, data => {
+            if (!data || String(data.guild_id) !== currentGuildId) return;
+            if (spaceLoad && spaceLoad.updates) {
+                spaceLoad.updates.push(() => apply(data));
+            } else {
+                apply(data);
             }
         });
+        onSpaceChange('map_edited', applyTileEdit);
 
         // 家具（ExploreRooms.js）
-        socket.on('object_placed', (data) => roomsHook('onPlaced', data));
-        socket.on('object_moved', (data) => roomsHook('onMoved', data));
-        socket.on('object_removed', (data) => roomsHook('onRemoved', data));
-        socket.on('space_settings', (data) => roomsHook('onSettings', data));
+        onSpaceChange('object_placed', (data) => roomsHook('onPlaced', data));
+        onSpaceChange('object_moved', (data) => roomsHook('onMoved', data));
+        onSpaceChange('object_removed', (data) => roomsHook('onRemoved', data));
+        onSpaceChange('space_settings', (data) => roomsHook('onSettings', data));
         socket.on('decor_error', (data) => roomsHook('onError', data));
         socket.on('user_seated', (data) => handleSeatChange(data, true));
         socket.on('user_stood', (data) => handleSeatChange(data, false));
         socket.on('seat_error', (data) => roomsHook('onSeatError', data));
-        socket.on('note_posted', (data) => roomsHook('onNotePosted', data));
-        socket.on('note_removed', (data) => roomsHook('onNoteRemoved', data));
+        onSpaceChange('note_posted', (data) => roomsHook('onNotePosted', data));
+        onSpaceChange('note_removed', (data) => roomsHook('onNoteRemoved', data));
         socket.on('note_error', (data) => roomsHook('onNoteError', data));
-        socket.on('space_growth', (data) => {
+        onSpaceChange('space_growth', (data) => {
             roomsHook('onSpaceGrowth', data);
             mascotHook('onGrowth', data);
         });
-        socket.on('mascot_petted', (data) => mascotHook('onPetted', data));
-        socket.on('mascot_state', (data) => mascotHook('onState', data));
+        onSpaceChange('mascot_petted', (data) => mascotHook('onPetted', data));
+        onSpaceChange('mascot_state', (data) => mascotHook('onState', data));
         socket.on('mascot_error', (data) => mascotHook('onError', data));
         socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
         socket.on('space_voice', (data) => roomsHook('onSpaceVoice', data));
@@ -1573,6 +1583,26 @@
         if (list) list.innerHTML = '';
     }
 
+    function setCurrentRoom(guildId) {
+        const next = guildId == null ? null : String(guildId);
+        if (next === currentGuildId) return;
+        currentGuildId = next;
+        isWorldMap = next === 'world';
+        currentGuildName = currentGuildIcon = null;
+        canEditCurrentSpace = isEditMode = false;
+        spaceLoad = pendingSpaceTiles = null;
+        // 不等聊天歷史回來：新房間可能沒有歷史，或正在重新連線。
+        _clearChatMessagesDOM();
+        chatUnreadCount = 0;
+        chatUiVisible = false;
+        const input = document.getElementById('ec-input');
+        if (input) {
+            input.value = '';
+            input.blur();
+        }
+        if (document.getElementById('explore-chat-shell')) _updateChatOverlay();
+    }
+
     function _sendChatFromInput() {
         const input = document.getElementById('ec-input');
         if (!input) return;
@@ -1875,13 +1905,7 @@
         clearOtherPlayers();
         remotePlayerStates = {};
 
-        currentGuildId = 'world';
-        isWorldMap = true;
-        currentGuildName = null;
-        currentGuildIcon = null;
-        pendingSpaceTiles = null;
-        roomsHook('clear');
-        mascotHook('clear');
+        setCurrentRoom('world');
 
         if ($gamePlayer) {
             $gamePlayer.reserveTransfer(MAP_WORLD, 8, 6, 2, 0);
@@ -1955,9 +1979,22 @@
     let storyFlagsApplying = false; // 套用伺服器狀態時不觸發回存
     let storySaveTimer = null;
     let storyPosition = {};         // 存檔裡的位置欄位，自動存旗標時原樣帶回
+    let storyRevision = 0;
+    let storyGeneration = 0;
+    let storyDirty = false;
+    let storyRetryMs = STORY_SAVE_DEBOUNCE_MS;
+    let storyQueue = Promise.resolve();
+
+    // 手動存讀與自動存檔共用一條佇列，前一筆完成後才讀取下一筆的版本號。
+    function queueStoryOperation(operation) {
+        const result = storyQueue.then(operation);
+        storyQueue = result.catch(() => {}); // 單次請求失敗不會堵住之後的存讀
+        return result;
+    }
 
     function rememberStoryPosition(saveData) {
         const source = saveData || {};
+        storyRevision = source.revision ?? 0;
         storyPosition = {
             map_id: source.map_id != null ? source.map_id : null,
             x: source.x != null ? source.x : null,
@@ -2005,28 +2042,48 @@
         }
     }
 
-    function scheduleStorySave() {
+    function scheduleStorySave(delay = STORY_SAVE_DEBOUNCE_MS) {
         if (isDevMode || storyFlagsApplying || !storyFlagsReady) return;
+        storyDirty = true;
+        const generation = ++storyGeneration;
         if (storySaveTimer) clearTimeout(storySaveTimer);
         storySaveTimer = setTimeout(() => {
             storySaveTimer = null;
-            saveStoryFlags();
-        }, STORY_SAVE_DEBOUNCE_MS);
+            queueStoryOperation(() => writeStorySave(generation));
+        }, delay);
     }
 
-    async function saveStoryFlags() {
-        if (!exploreAuthToken) return;
+    async function writeStorySave(generation, manual = null) {
+        // 正在等待寫入的自動存檔可以合併；不要拿排隊前的位置覆蓋剛手動存好的位置。
+        if (!manual && (generation !== storyGeneration || !storyFlagsReady)) return false;
         try {
-            await authenticatedRequest(SAVE_DATA_API_PATH, {
+            const payload = manual || {
+                ...storyPosition,
+                switches: collectSavableSwitches(),
+                variables: collectSavableVariables(),
+            };
+            const data = await authenticatedRequest(SAVE_DATA_API_PATH, {
                 method: "POST",
-                body: JSON.stringify({
-                    ...storyPosition,
-                    switches: collectSavableSwitches(),
-                    variables: collectSavableVariables(),
-                }),
+                body: JSON.stringify({ ...payload, expected_revision: storyRevision }),
             });
-        } catch (e) {
-            console.warn("Failed to save story flags", e);
+            if (!data.success) throw new Error(data.error || "Explore");
+            rememberStoryPosition(data);
+            if (generation === storyGeneration) storyDirty = false;
+            storyRetryMs = STORY_SAVE_DEBOUNCE_MS;
+            if (manual) showHint(tr("存檔已保存"));
+            return true;
+        } catch (error) {
+            if (error.status === 409) {
+                // 其他分頁有較新的存檔。必須先載入，不能取得新版本號後直接覆蓋。
+                storyFlagsReady = false;
+            } else if (storyDirty && generation === storyGeneration) {
+                storyRetryMs = Math.min(storyRetryMs * 2, 60000);
+                scheduleStorySave(storyRetryMs);
+            }
+            if (manual || error.status === 409 || storyRetryMs === 2 * STORY_SAVE_DEBOUNCE_MS) {
+                showHint(tr("保存失敗: {reason}", { reason: error.message || error }));
+            }
+            return false;
         }
     }
 
@@ -2078,13 +2135,7 @@
         pendingSpaceTiles = null;
         pendingLoadedSaveContext = resolveLoadedSaveContext(saveData, mapId);
 
-        if (pendingLoadedSaveContext) {
-            currentGuildId = pendingLoadedSaveContext.guildId;
-            isWorldMap = pendingLoadedSaveContext.isWorldMap;
-        } else {
-            currentGuildId = null;
-            isWorldMap = false;
-        }
+        setCurrentRoom(pendingLoadedSaveContext && pendingLoadedSaveContext.guildId);
 
         $gamePlayer.reserveTransfer(mapId, x, y, $gamePlayer.direction(), 0);
         $gamePlayer.requestMapReload();
@@ -2104,24 +2155,10 @@
                 return false;
             }
 
-            const response = await fetch(SAVE_DATA_API_PATH, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${exploreAuthToken}`,
-                },
-                body: JSON.stringify(payload),
-            });
-            const data = await response.json();
-
-            if (!response.ok) {
-                showHint(tr("保存失敗: {reason}", { reason: data.error || response.statusText }));
-                return false;
-            }
-
-            rememberStoryPosition(data);
-            showHint(tr("存檔已保存"));
-            return true;
+            clearTimeout(storySaveTimer);
+            storySaveTimer = null;
+            const generation = ++storyGeneration;
+            return await queueStoryOperation(() => writeStorySave(generation, payload));
         } catch (error) {
             console.error("Failed to save explore data", error);
             showHint(tr("保存失敗: {reason}", { reason: error.message || error }));
@@ -2129,29 +2166,25 @@
         }
     }
 
-    async function loadExploreSaveData() {
+    function loadExploreSaveData() {
+        return queueStoryOperation(readStorySave);
+    }
+
+    async function readStorySave() {
         try {
             if (!exploreAuthToken) {
                 showHint(tr("尚未連線 Explore，無法載入存檔"));
                 return false;
             }
 
-            const response = await fetch(SAVE_DATA_API_PATH, {
-                headers: {
-                    "Authorization": `Bearer ${exploreAuthToken}`,
-                },
-            });
-            const data = await response.json();
-
-            if (!response.ok) {
-                showHint(tr("載入失敗: {reason}", { reason: data.error || response.statusText }));
-                return false;
-            }
-
+            const data = await authenticatedRequest(SAVE_DATA_API_PATH);
             const saveData = data.has_save ? data : makeDefaultLoadSaveData();
-
-            applySavedSwitches(saveData.switches);
-            applySavedVariables(saveData.variables);
+            clearTimeout(storySaveTimer);
+            storySaveTimer = null;
+            storyGeneration++;
+            storyDirty = false;
+            storyRetryMs = STORY_SAVE_DEBOUNCE_MS;
+            applyStoryState(data, null);
             const moved = applySavedLocation(saveData);
             applyLoadTint();
 
@@ -2190,10 +2223,14 @@
         fetchMapData();
     }
 
-    function fetchMapData() {
+    function fetchMapData(reconnecting = false, retries = 2) {
         // 上一個空間的家具先收起來，新空間的資料回來後再交給 ExploreRooms
-        roomsHook('clear');
-        mascotHook('clear');
+        if (!reconnecting) {
+            roomsHook('clear');
+            mascotHook('clear');
+            pendingSpaceTiles = null;
+        }
+        spaceLoad = null;
         if (isWorldMap) {
             refreshActivityForCurrentMap();
             canEditCurrentSpace = false;
@@ -2205,22 +2242,21 @@
 
         // Fetch guild info for activity（個人房間不是伺服器：名字跟著空間資料一起來）
         const requestedGuildId = String(currentGuildId);
+        const request = { updates: [] };
+        spaceLoad = request;
         if (isHomeRoom(requestedGuildId)) {
             canEditCurrentSpace = false;
             isEditMode = false;
             _updateEditorToolbar();
             _updateChatOverlay();
             refreshActivityForCurrentMap();
-        } else fetch(`/api/explore/server/${requestedGuildId}`, {
-            headers: { "Authorization": `Bearer ${exploreAuthToken}` }
-        })
-            .then(res => res.json())
+        } else authenticatedRequest(`/api/explore/server/${requestedGuildId}`)
             .then(data => {
                 if (data.error) {
                     console.error(data.error);
                     return;
                 }
-                if (isWorldMap || String(currentGuildId) !== requestedGuildId) return;
+                if (spaceLoad !== request) return;
                 const guild_name = data.name || tr("未知伺服器");
                 const guild_icon = data.icon_url || "lobby";
                 currentGuildName = guild_name;
@@ -2234,16 +2270,13 @@
             .catch(e => console.error("Failed to fetch guild info", e));
 
         // Space: fetch tiles list and apply on map loaded
-        fetch(`/api/explore/space/${requestedGuildId}`, {
-            headers: { "Authorization": `Bearer ${exploreAuthToken}` }
-        })
-            .then(res => res.json())
+        return authenticatedRequest(`/api/explore/space/${requestedGuildId}`)
             .then(data => {
                 if (data.error) {
                     console.error(data.error);
                     return;
                 }
-                if (isWorldMap || String(currentGuildId) !== requestedGuildId) return;
+                if (spaceLoad !== request) return;
                 if (isHomeRoom(requestedGuildId)) {
                     currentGuildName = homeTitle(data.server && data.server.name ? String(data.server.name) : "");
                     currentGuildIcon = null;
@@ -2256,7 +2289,23 @@
                 roomsHook('setSpace', requestedGuildId, data, myUserId);
                 mascotHook('setSpace', requestedGuildId, data, myUserId);
             })
-            .catch(e => console.error("Failed to fetch space tiles", e));
+            .catch(error => {
+                if (spaceLoad !== request) return;
+                console.error("Failed to fetch space tiles", error);
+                if (retries > 0 && (!error.status || error.status >= 500 || error.status === 429)) {
+                    setTimeout(() => {
+                        if (spaceLoad === request && getCurrentMapId() === MAP_SPACE) {
+                            fetchMapData(true, retries - 1);
+                        }
+                    }, 3000);
+                }
+            })
+            .finally(() => {
+                if (spaceLoad !== request) return;
+                const updates = request.updates;
+                request.updates = null;
+                for (const apply of updates) apply();
+            });
     }
 
 
@@ -2265,11 +2314,25 @@
         console.log("Guild Map Data:", data);
     }
 
+    function applyTileEdit(data) {
+        const mapId = isWorldMap ? MAP_WORLD : MAP_SPACE;
+        if (!currentGuildId || String(data.guild_id) !== currentGuildId ||
+            (data.map_id != null && Number(data.map_id) !== mapId)) return;
+        if ($gamePlayer && $gamePlayer.isTransferring()) {
+            if (!pendingSpaceTiles) pendingSpaceTiles = [];
+            pendingSpaceTiles.push(data);
+            return;
+        }
+        if (getCurrentMapId() !== mapId || !$dataMap || typeof $gameMap.setNormalTile !== 'function') return;
+        $gameMap.setNormalTile(data.x, data.y, data.z, Number(data.tile_id));
+    }
+
     function applySpaceTiles() {
         if (!pendingSpaceTiles || !$gameMap || typeof $gameMap.setNormalTile !== 'function') return;
         // 只套用在已經載入完成的伺服器空間。回應比地圖早到時（還在等待室或傳送途中）
         // 如果直接套用，改到的是舊地圖，新地圖載入後自訂的圖塊就全部不見了。
-        if ($gameMap.mapId() !== MAP_SPACE || !$dataMap || ($gamePlayer && $gamePlayer.isTransferring())) return;
+        if ($gameMap.mapId() !== (isWorldMap ? MAP_WORLD : MAP_SPACE) ||
+            !$dataMap || ($gamePlayer && $gamePlayer.isTransferring())) return;
         // OcRam API expects numeric tile id.
         for (const t of pendingSpaceTiles) {
             $gameMap.setNormalTile(t.x, t.y, t.z, Number(t.tile_id));
@@ -3367,10 +3430,7 @@
         clearOtherPlayers();
         remotePlayerStates = {};
 
-        currentGuildId = String(guildId);
-        isWorldMap = false;
-        currentGuildName = null;
-        currentGuildIcon = null;
+        setCurrentRoom(guildId);
 
         if ($gamePlayer) {
             $gamePlayer.reserveTransfer(MAP_SPACE, 11, 11, 8, 0);
@@ -3395,8 +3455,7 @@
         _Scene_Map_onMapLoaded.call(this);
 
         if (pendingLoadedSaveContext && $gameMap && $gameMap.mapId() === pendingLoadedSaveContext.mapId) {
-            currentGuildId = pendingLoadedSaveContext.guildId;
-            isWorldMap = pendingLoadedSaveContext.isWorldMap;
+            setCurrentRoom(pendingLoadedSaveContext.guildId);
             fetchMapData();
             pendingLoadedSaveContext = null;
         }
@@ -3733,18 +3792,14 @@
     };
 
     Scene_Map.prototype.placeTile = function (x, y) {
-        if (!$gameMap.isValid(x, y)) return;
+        if (getCurrentMapId() !== MAP_SPACE || $gamePlayer.isTransferring() || !$gameMap.isValid(x, y)) return;
 
-        // Use OcRam API
-        $gameMap.setNormalTile(x, y, currentZ, currentTileId);
-
-        safeEmit('edit_map', {
-            guild_id: currentGuildId,
-            x: x,
-            y: y,
-            z: currentZ,
-            tile_id: currentTileId
-        });
+        // The server excludes the sender from map_edited. Keep this local edit
+        // in the same ordered stream as incoming edits during a snapshot refresh.
+        const edit = { guild_id: currentGuildId, x, y, z: currentZ, tile_id: currentTileId };
+        applyTileEdit(edit);
+        if (spaceLoad && spaceLoad.updates) spaceLoad.updates.push(() => applyTileEdit(edit));
+        safeEmit('edit_map', edit);
     };
 
     Scene_Map.prototype.pickTile = function (x, y) {
