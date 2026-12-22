@@ -10,7 +10,7 @@
  * 第二章的劇情寫在地圖事件裡（村莊 11、旅館 12、大草原 10、職人的帳篷 15、後室 16），
  * 這裡放事件做不到、或做起來很囉嗦的部分。事件用腳本呼叫 window.ExploreRemix。
  *
- * - 素材與首映：五個素材各是一個內建音效。首映會把四段旋律依玩家選的素材播出來，
+ * - 素材與首映：五個素材各有對應的音效檔。首映會把四段旋律依玩家選的素材播出來，
  *   旋律是這裡寫的原創曲（不是任何既有的歌）。播放期間有彈幕飛過畫面。
  *     this.wait(ExploreRemix.premiere())   播放首映，回傳要等幾格
  *     ExploreRemix.setSlot(段落, "素材")     段落 0～3，素材 band／temple／number／laugh／cats
@@ -102,13 +102,13 @@
     const CARD_BITS = new Map(CARDS.map((card, index) => [card.id, index]));
 
     // --- 素材 ---
-    // 每個素材是一個內建音效；melodic 的會照旋律變音高，其他的照節奏敲。
+    // 每個素材是一個音效檔；melodic 的會照旋律變音高，其他的照節奏敲。
     const SAMPLES = {
-        band: { se: "Chime2", base: 100, melodic: true, label: N_("迷路中！！！！！的演出") },
-        temple: { se: "Knock", base: 100, melodic: false, label: N_("木魚的「叩」") },
-        number: { se: "Coin", base: 90, melodic: true, label: N_("先輩的「證畢！」") },
-        laugh: { se: "Laugh", base: 100, melodic: false, label: N_("大草原的笑聲") },
-        cats: { se: "Cat", base: 100, melodic: true, label: N_("哈基米的合唱") },
+        band: { se: "BandGuitar", base: 100, melodic: true, label: N_("迷路中！！！！！的演出") },
+        temple: { se: "Woodfish", base: 100, melodic: false, label: N_("木魚的「叩」") },
+        number: { se: "SenpaiAh", base: 100, melodic: true, label: N_("先輩的「證畢！」") },
+        laugh: { se: "MemeLaughShort", base: 100, melodic: false, label: N_("大草原的笑聲") },
+        cats: { se: "HachimiMeow", base: 100, melodic: true, label: N_("哈基米的合唱") },
     };
     const SAMPLE_KEYS = ["band", "temple", "number", "laugh", "cats"];
     const STEP_FRAMES = 12; // 一個八分音符（150 BPM）
@@ -119,16 +119,16 @@
         { name: N_("高潮"), notes: [7, 9, 12, null, 12, 9, 7, 9] },
         { name: N_("尾聲"), notes: [4, 2, 0, null, -5, null, 0, null] },
     ];
-    // 劇情裡固定的幾段旋律（原創）
+    // 劇情裡固定的幾段旋律／音效
     const PHRASES = {
         // 迷路中！！！！！的新歌
-        new_song: { se: "Chime2", base: 100, step: 10, notes: [0, 4, 7, 12, 7, 4, 7, null, 9, 7, 4, 7, 12, null, null, null] },
-        // 那首歌：一聽就知道是那首
-        that_song: { se: "Bell3", base: 100, step: 18, notes: [0, 3, 7, 5, 3, 2, 0, null, -2, 0, null, null] },
-        // 三隻哈基米
-        cat_choir: { se: "Cat", base: 100, step: 14, notes: [0, 4, 7, null, [0, 4, 7], null, null] },
-        // 二十四歲先輩的吶喊（音MAD 素材）
-        senpai: { se: "Monster3", base: 100, step: 11, notes: [0, null, 2, null, 4, 7, 10, 12, null] },
+        new_song: { se: "BandGuitar", base: 100, step: 10, notes: [0, 4, 7, 12, 7, 4, 7, null, 9, 7, 4, 7, 12, null, null, null] },
+        // 那首歌：一聽就知道是那首（春日影吉他前奏）
+        that_song: { clip: "HaruhikageIntro", pitch: 100, volume: 85, frames: 300 },
+        // 三隻哈基米（Do-Mi-Sol 合唱＋はちみー）
+        cat_choir: { se: "HachimiMeow", base: 100, step: 14, notes: [0, 4, 7, null, [0, 4, 7], null, null], tailClip: "Hachimi", tailVolume: 85, tailFrames: 120 },
+        // 二十四歲先輩的吶喊（野獸先輩叫聲）
+        senpai: { clip: "SenpaiScream", pitch: 100, volume: 90, frames: 270 },
     };
 
     const state = {
@@ -380,7 +380,8 @@
             const key = SAMPLE_KEYS[slotIndex];
             const sample = SAMPLES[key];
             scheduleNotes(sample, SECTIONS[section].notes, STEP_FRAMES, at);
-            if (key === "number") schedule(at + sectionFrames - STEP_FRAMES * 2, () => playSe("Monster3", 112, 55));
+            if (key === "number") schedule(at + sectionFrames - STEP_FRAMES * 3, () => playSe("SenpaiScream", 100, 68));
+            if (key === "cats") schedule(at + sectionFrames - STEP_FRAMES * 3, () => playSe("Hachimi", 100, 78));
             if (section === 2) comments.push({ at: at - 70, text: N_("前方高能！！！"), big: true, color: "#ff6b6b" });
             const extra = SAMPLE_CROWD[key];
             comments.push({ at: at + 10, text: extra[section % extra.length], color: "#9fe8ff" });
@@ -399,7 +400,16 @@
     function play(name) {
         const phrase = PHRASES[name];
         if (!phrase) return 0;
-        return scheduleNotes(phrase, phrase.notes, phrase.step) + 20;
+        if (phrase.clip) {
+            playSe(phrase.clip, phrase.pitch || 100, phrase.volume || 90);
+            return phrase.frames || 120;
+        }
+        let total = scheduleNotes(phrase, phrase.notes, phrase.step);
+        if (phrase.tailClip) {
+            schedule(total, () => playSe(phrase.tailClip, phrase.tailPitch || 100, phrase.tailVolume || 85));
+            total += phrase.tailFrames || 90;
+        }
+        return total + 20;
     }
 
     // ---------------------------------------------------------------------
@@ -549,8 +559,8 @@
         }
         const merit = varValue(V_MERIT);
         // 聲音回來之前（還沒敲滿、任務也還沒完成）只會發出貓叫
-        if (restored || merit >= WOODFISH_GOAL) playSe("Knock", 100 + Math.random() * 8);
-        else playSe("Cat", 90 + Math.random() * 20, 70);
+        if (restored || merit >= WOODFISH_GOAL) playSe("Woodfish", 98 + Math.random() * 6, 90);
+        else playSe("HachimiMeow", 92 + Math.random() * 18, 70);
         state.justRestored = !restored && before < WOODFISH_GOAL && merit >= WOODFISH_GOAL;
         return merit;
     }
@@ -561,7 +571,7 @@
 
     async function payRespects() {
         const b = bridge();
-        playSe("Bell1", 80, 70);
+        playSe("PressF", 100, 80);
         float(N_("F"), 0, "#d0d8ff");
         card("f");
         if (!b || typeof b.request !== "function" || (b.isDevMode && b.isDevMode())) {
@@ -702,7 +712,7 @@
                 event.setTileImage(GRASS_TILE);
                 float(N_("草"), event.eventId(), "#9cff8a");
             }
-            if (own) playSe("Laugh", 100 + Math.random() * 20, 60);
+            if (own) playSe("MemeLaugh", 98 + Math.random() * 8, 70);
         }
         return after;
     }
