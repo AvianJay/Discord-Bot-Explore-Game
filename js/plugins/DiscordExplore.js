@@ -242,7 +242,7 @@
         const rooms = window.ExploreRooms;
         if (!rooms || typeof rooms[name] !== "function") return;
         try {
-            rooms[name](...args);
+            return rooms[name](...args);
         } catch (error) {
             console.error(`[ExploreRooms] ${name} failed`, error);
         }
@@ -983,6 +983,10 @@
             if (!data || String(data.guild_id) !== String(currentGuildId)) return;
             statusHook('onStatus', data);
         });
+        socket.on('status_retry', (data) => {
+            if (!data || String(data.guild_id) !== String(currentGuildId)) return;
+            statusHook('onRetry', data);
+        });
 
         socket.on('user_moved', (data) => {
             if (!data || String(data.guild_id) !== String(currentGuildId)) return;
@@ -1087,6 +1091,7 @@
         });
         onSpaceChange('mascot_petted', (data) => mascotHook('onPetted', data));
         onSpaceChange('mascot_state', (data) => mascotHook('onState', data));
+        onSpaceChange('mascot_saved', (data) => mascotHook('onSaved', data));
         socket.on('mascot_error', (data) => mascotHook('onError', data));
         socket.on('space_music', (data) => roomsHook('onSpaceMusic', data));
         socket.on('space_voice', (data) => roomsHook('onSpaceVoice', data));
@@ -2270,6 +2275,7 @@
             .catch(e => console.error("Failed to fetch guild info", e));
 
         // Space: fetch tiles list and apply on map loaded
+        const visitRevision = roomsHook('visitRevision');
         return authenticatedRequest(`/api/explore/space/${requestedGuildId}`)
             .then(data => {
                 if (data.error) {
@@ -2286,7 +2292,7 @@
                 pendingSpaceTiles = data.tiles || [];
                 // 地圖已經載入就立刻套用，否則等 onMapLoaded
                 applySpaceTiles();
-                roomsHook('setSpace', requestedGuildId, data, myUserId);
+                roomsHook('setSpace', requestedGuildId, data, myUserId, visitRevision);
                 mascotHook('setSpace', requestedGuildId, data, myUserId);
             })
             .catch(error => {

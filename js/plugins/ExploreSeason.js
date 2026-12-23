@@ -65,6 +65,9 @@
         if (!raw || !raw.id) return null;
         const power = Math.min(9, Math.max(1, Number(raw.power) || 5));
         const greet = Math.floor(Number(raw.greet));
+        // Server wall time determines eligibility. Track elapsed time locally
+        // without trusting the player's clock or subsequent clock adjustments.
+        const remaining = Number(raw.remaining_seconds);
         return {
             id: String(raw.id),
             name: String(raw.name || ""),
@@ -75,6 +78,7 @@
             souvenir: raw.souvenir ? String(raw.souvenir) : null,
             greet: greet >= 1 ? greet : null,
             endsAt: Number(raw.ends_at) || 0, // 秒
+            deadline: Number.isFinite(remaining) ? performance.now() + Math.max(0, remaining) * 1000 : null,
         };
     }
 
@@ -102,7 +106,7 @@
     function activeSeason() {
         const season = state.season;
         if (!season) return null;
-        return season.endsAt && Date.now() / 1000 >= season.endsAt ? null : season;
+        return season.deadline != null && performance.now() >= season.deadline ? null : season;
     }
 
     const appliesTo = (mapId) => {

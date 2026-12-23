@@ -165,6 +165,10 @@
         seen: 0, // 看過的最新留言 id（存在 localStorage，每個空間分開）
         sending: false,
         sendingTimer: null,
+        drafts: new Map(), // In-memory only; never carry a draft into another room or account.
+        draftKey: null,
+        revision: 0,
+        pending: null,
         status: "", // 面板裡的錯誤訊息
     };
 
@@ -203,6 +207,9 @@
         tiles: 3, // 門牌實際畫出來的寬度（格），點擊範圍跟著它
         loading: false, // 正在重新讀名單
         saving: false, // 正在送出「不要列出我」
+        loadId: 0,
+        preferenceRevision: 0,
+        savedPreference: null,
         status: "", // 卡片裡的錯誤訊息
     };
 
@@ -216,7 +223,7 @@
 
     function emit(event, data) {
         const b = bridge();
-        if (b && typeof b.emit === "function") b.emit(event, data);
+        if (b && typeof b.emit === "function") b.emit(event, { ...data, guild_id: space.guildId });
     }
 
     // --- 家具目錄 ---
@@ -374,6 +381,7 @@
     }
 
     const canRemove = (object) => Boolean(space.decor && (space.decor.can_manage || isMine(object)));
+    const canOpenPanel = () => canDecorate() || Boolean(space.decor && myObjectCount() > 0);
 
     /** (x, y) 是可以坐的格子時回傳那件家具：有 seat 的家具，佔地最下排。 */
     function seatAt(x, y) {
@@ -636,7 +644,7 @@
 
     // --- DiscordExplore 呼叫的介面 ---
 
-    function setSpace(guildId, data, userId) {
+    function setSpace(guildId, data, userId, visitRevision = doorCard.preferenceRevision) {
         const previousGuild = space.guildId;
         space.guildId = guildId != null ? String(guildId) : null;
         if (space.guildId !== previousGuild) {
@@ -662,8 +670,14 @@
         }
         space.growth = normalizeGrowth(data && data.growth);
         space.server = isHome() ? homePlate(data.server) : normalizeServer(data && data.server);
+        doorCard.loadId++;
+        doorCard.loading = false;
         space.visits = normalizeVisits(data && data.visits);
         space.userId = userId != null ? String(userId) : null;
+        const saved = doorCard.savedPreference;
+        if (space.visits && saved && saved.userId === myUserId() && visitRevision !== doorCard.preferenceRevision) {
+            space.visits.hidden = saved.hidden;
+        }
         space.version++;
         setBoard(data);
         setSong(lastMusic && lastMusic.guildId === space.guildId ? lastMusic.song : null);
@@ -687,6 +701,8 @@
         space.decor = null;
         space.growth = null;
         space.server = null;
+        doorCard.loadId++;
+        doorCard.loading = false;
         space.visits = null;
         space.version++;
         setBoard(null);
@@ -707,7 +723,8 @@
         space.version++;
         // 紀念品每個空間只能擺一件：自己剛擺好的那件就不再拿在手上
         if (tool && tool.type === "place" && tool.itemId === object.item_id && isMine(object) && isSouvenir(itemOf(object))) tool = null;
-        renderPanel();
+        if (!canDecorate() && isMine(object)) refresh();
+        else renderPanel();
     }
 
     function onMoved(data) {
@@ -724,7 +741,8 @@
         if (tool && tool.type === "move" && tool.objectId === Number(data.id)) tool = { type: "move" };
         if (space.objects.delete(Number(data.id))) {
             space.version++;
-            renderPanel();
+            if (!canDecorate()) refresh();
+            else renderPanel();
             if (board.open && !hasBoard()) {
                 closeBoard();
                 hint(tr(NOTE_MESSAGES.no_board));
@@ -892,11 +910,24 @@
     const hasUnread = () => board.notes.some((note) => note.id > board.seen && !isMyNote(note));
 
     function setBoard(data) {
+        const input = document.getElementById("eb-input");
+        const key = space.guildId ? `${myUserId()}:${space.guildId}` : null;
+        if (key !== board.draftKey) {
+            if (board.draftKey && input) {
+                board.drafts.delete(board.draftKey);
+                if (input.value) board.drafts.set(board.draftKey, input.value);
+                if (board.drafts.size > 32) board.drafts.delete(board.drafts.keys().next().value);
+            }
+            board.draftKey = key;
+            if (input) input.value = board.drafts.get(key) || "";
+            board.revision++;
+            board.pending = null;
+            setSending(false);
+        }
         board.notes = ((data && data.notes) || []).filter((note) => note && note.id != null).map(normalizeNote);
         board.rights = data && data.board ? { ...data.board } : null;
         board.seen = space.guildId ? loadSeen(space.guildId) : 0;
         board.status = "";
-        setSending(false);
         closeBoard();
     }
 
@@ -956,23 +987,33 @@
             return;
         }
         board.status = "";
+        const requestId = `${Date.now()}-${++board.revision}`;
+        board.pending = { requestId, revision: board.revision, value: input.value };
         setSending(true);
-        emit("note_post", { text });
+        emit("note_post", { text, request_id: requestId });
     }
 
     function onNotePosted(data) {
         if (!isCurrent(data) || !data.note) return;
         const note = normalizeNote(data.note);
-        if (board.notes.some((existing) => existing.id === note.id)) return;
-        board.notes.push(note);
-        board.notes.sort((a, b) => a.id - b.id);
-        if (board.notes.length > NOTE_KEEP) board.notes.splice(0, board.notes.length - NOTE_KEEP);
-        if (isMyNote(note)) {
+        const known = board.notes.some((existing) => existing.id === note.id);
+        if (!known) {
+            board.notes.push(note);
+            board.notes.sort((a, b) => a.id - b.id);
+            // The server counts all my notes, including those outside the recent window.
+            const cutoff = board.notes.length - NOTE_KEEP;
+            if (cutoff > 0) board.notes = board.notes.filter((entry, i) => i >= cutoff || isMyNote(entry));
+        }
+        if (isMyNote(note) && board.pending && board.pending.requestId === data.request_id) {
             const input = document.getElementById("eb-input");
-            if (input) input.value = "";
+            if (input && board.revision === board.pending.revision && input.value === board.pending.value) {
+                input.value = "";
+                board.drafts.delete(board.draftKey);
+            }
+            board.pending = null;
             board.status = "";
             setSending(false);
-        } else if (!board.open && isSpaceActive()) {
+        } else if (!known && !isMyNote(note) && !board.open && isSpaceActive()) {
             hint(tr("{name} 在留言簿留言了", { name: note.name }));
         }
         if (board.open) markSeen();
@@ -988,7 +1029,11 @@
 
     function onNoteError(data) {
         if (!isCurrent(data)) return;
-        setSending(false);
+        if (data.request_id) {
+            if (!board.pending || board.pending.requestId !== data.request_id) return;
+            board.pending = null;
+            setSending(false);
+        }
         boardStatus(tr(NOTE_MESSAGES[data.code] || N_("留言沒有送出")));
     }
 
@@ -1223,15 +1268,22 @@
         const b = bridge();
         const guildId = space.guildId;
         if (!guildId || !b || typeof b.request !== "function") return;
+        const loadId = ++doorCard.loadId;
+        const revision = doorCard.preferenceRevision;
         doorCard.loading = true;
         renderDoorCard();
         b.request(`/api/explore/space/${encodeURIComponent(guildId)}/visits`)
             .then((data) => {
-                if (space.guildId !== guildId) return;
-                space.visits = normalizeVisits(data);
+                if (loadId !== doorCard.loadId || space.guildId !== guildId) return;
+                const visits = normalizeVisits(data);
+                if (visits && space.visits && (doorCard.saving || revision !== doorCard.preferenceRevision)) {
+                    visits.hidden = space.visits.hidden;
+                }
+                space.visits = visits;
             })
             .catch((error) => console.warn("[ExploreRooms] 讀取最近來過的人失敗", error))
             .finally(() => {
+                if (loadId !== doorCard.loadId) return;
                 doorCard.loading = false;
                 renderDoorCard();
             });
@@ -1241,12 +1293,15 @@
     function setVisitsHidden(hidden) {
         const b = bridge();
         if (!space.visits || doorCard.saving || !b || typeof b.request !== "function") return;
+        const userId = myUserId();
         doorCard.saving = true;
         doorCard.status = "";
         renderDoorCard();
         b.request("/api/explore/visits/hidden", { method: "POST", body: JSON.stringify({ hidden: Boolean(hidden) }) })
             .then((data) => {
-                if (space.visits) space.visits.hidden = Boolean(data && data.hidden);
+                doorCard.preferenceRevision++;
+                doorCard.savedPreference = { userId, hidden: Boolean(data && data.hidden) };
+                if (space.visits && userId === myUserId()) space.visits.hidden = doorCard.savedPreference.hidden;
             })
             .catch((error) => {
                 console.warn("[ExploreRooms] 更新到訪設定失敗", error);
@@ -1419,7 +1474,7 @@
     // --- 擺放與收回 ---
 
     function handleMapTap(tx, ty) {
-        if (!tool || !isSpaceActive() || !canDecorate()) return;
+        if (!tool || !isSpaceActive() || (!canDecorate() && tool.type !== "remove")) return;
         if (tool.type === "move") {
             handleMoveTap(tx, ty);
             return;
@@ -1513,6 +1568,7 @@
     }
 
     function selectTool(next) {
+        if (next && next.type !== "remove" && !canDecorate()) return;
         tool = next;
         renderPanel();
     }
@@ -2300,13 +2356,14 @@
     }
 
     function openPanel() {
-        if (!canDecorate() || !isSpaceActive()) return;
+        if (!canOpenPanel() || !isSpaceActive()) return;
         const b = bridge();
         if (b && typeof b.closeEditor === "function") b.closeEditor();
         panelOpen = true;
+        if (!canDecorate()) tool = { type: "remove" };
         if (!category && catalog && catalog.categories.length) category = catalog.categories[0].id;
         renderPanel();
-        hint(tr("選一件家具，再點地圖擺放；右鍵取消選取"));
+        hint(canDecorate() ? tr("選一件家具，再點地圖擺放；右鍵取消選取") : tr("點一下要收回的物件"));
     }
 
     /** 關掉佈置面板；成長卡片也一起關（打開圖塊編輯器時 DiscordExplore 會呼叫這裡）。 */
@@ -2578,11 +2635,12 @@
         panel.style.transform = panelOpen ? "translateX(0)" : "translateX(-12px)";
         panel.style.opacity = panelOpen ? "1" : "0";
         panel.style.pointerEvents = panelOpen ? "auto" : "none";
-        document.getElementById("ed-launcher").title = isHome() ? tr("佈置房間") : tr("佈置空間");
+        const removeOnly = !canDecorate();
+        document.getElementById("ed-launcher").title = removeOnly ? tr("🧹 收回") : isHome() ? tr("佈置房間") : tr("佈置空間");
         if (!panelOpen) return;
 
         const decor = space.decor || {};
-        document.getElementById("ed-title").textContent = isHome() ? tr("🪑 佈置房間") : tr("🪑 佈置空間");
+        document.getElementById("ed-title").textContent = removeOnly ? tr("🧹 收回") : isHome() ? tr("🪑 佈置房間") : tr("🪑 佈置空間");
         document.getElementById("ed-count").textContent = decor.can_manage
             ? tr("{count} / {limit} 件", { count: space.objects.size, limit: decor.space_limit })
             : tr("你放了 {count} / {limit} 件", { count: myObjectCount(), limit: decor.member_limit });
@@ -2592,12 +2650,15 @@
         remove.textContent = tr("🧹 收回");
         remove.style.background = removing ? "rgba(255,120,92,0.5)" : "rgba(255,255,255,0.12)";
         const move = document.getElementById("ed-move");
+        move.style.display = removeOnly ? "none" : "";
+        document.getElementById("ed-tabs").style.display = removeOnly ? "none" : "flex";
+        document.getElementById("ed-grid").style.display = removeOnly ? "none" : "grid";
         const moving = Boolean(tool && tool.type === "move");
         move.textContent = tr("✋ 移動");
         move.style.background = moving ? "rgba(120,180,255,0.5)" : "rgba(255,255,255,0.12)";
         const carried = carriedObject();
 
-        let status = tr("選一件家具開始擺放");
+        let status = removeOnly ? tr("🧹 收回") : tr("選一件家具開始擺放");
         if (removing) status = tr("點一下要收回的物件");
         else if (carried) {
             const item = itemOf(carried);
@@ -2622,6 +2683,10 @@
         document.getElementById("ed-member-label").textContent =
             tr("開放成員佈置（每人最多 {count} 件）", { count: decor.member_limit });
 
+        if (removeOnly) {
+            renderGrowth();
+            return;
+        }
         if (!catalog) {
             document.getElementById("ed-tabs").textContent = "";
             document.getElementById("ed-grid").textContent = tr("家具目錄載入中…");
@@ -2669,7 +2734,7 @@
 
     // --- 成長卡片（沒有佈置權限的人看共同成長用；只能看，不能擺） ---
 
-    const canViewGrowth = () => Boolean(isSpaceActive() && !canDecorate() && space.growth && hasLocks());
+    const canViewGrowth = () => Boolean(isSpaceActive() && !canOpenPanel() && space.growth && hasLocks());
 
     function ensureGrowthCard() {
         let shell = document.getElementById("explore-growth-shell");
@@ -2761,7 +2826,7 @@
 
     function refresh() {
         refreshGrowthCard();
-        const visible = canDecorate() && isSpaceActive();
+        const visible = isSpaceActive() && canOpenPanel();
         if (!visible && !document.getElementById("explore-decor-shell")) return;
         const shell = ensurePanel();
         if (!visible) {
@@ -2833,7 +2898,10 @@
                 }
             });
         }
-        input.addEventListener("input", () => renderCounter());
+        input.addEventListener("input", () => {
+            board.revision++;
+            renderCounter();
+        });
         // 選單被停用時 isMenuCalled 不會被呼叫，Esc 也要能關
         document.addEventListener("keydown", (event) => {
             if (board.open && event.key === "Escape") {
@@ -3315,6 +3383,7 @@
 
     window.ExploreRooms = Object.freeze({
         setSpace,
+        visitRevision: () => doorCard.preferenceRevision,
         clear,
         refresh,
         onPlaced,

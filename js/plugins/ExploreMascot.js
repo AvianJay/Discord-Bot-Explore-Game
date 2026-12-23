@@ -77,11 +77,15 @@
     const card = {
         open: false,
         loading: false,
+        loadId: 0,
+        stateRevision: 0,
         detail: null, // 卡片打開時重讀：{ can_see, petters, more, others }
         status: "",
         petUntil: 0,
         saving: false,
         savingTimer: null,
+        saveId: 0,
+        pending: null,
         pick: null, // 管理員選的動物（還沒儲存）
     };
     let mascot = null; // Game_ExploreMascot：只有一隻，換空間時重新擺位置
@@ -97,7 +101,7 @@
 
     function emit(event, data) {
         const b = bridge();
-        if (b && typeof b.emit === "function") b.emit(event, data);
+        if (b && typeof b.emit === "function") b.emit(event, { ...data, guild_id: state.guildId });
     }
 
     // --- 資料 ---
@@ -691,21 +695,24 @@
         const b = bridge();
         const guildId = state.guildId;
         if (!b || typeof b.request !== "function" || !guildId) return;
+        const loadId = ++card.loadId;
+        const revision = card.stateRevision;
         card.loading = true;
         renderCard();
         b.request(`/api/explore/space/${encodeURIComponent(guildId)}/mascot`)
             .then((data) => {
-                if (guildId !== state.guildId) return;
+                if (loadId !== card.loadId || guildId !== state.guildId) return;
                 card.detail = {
                     can_see: Boolean(data.can_see),
                     petters: Array.isArray(data.petters) ? data.petters : [],
                     more: Number(data.more) || 0,
                     others: Number(data.others) || 0,
                 };
-                state.data = normalize(data, state.data);
+                if (revision === card.stateRevision) state.data = normalize(data, state.data);
             })
             .catch((error) => console.warn("[ExploreMascot] failed to load the card", error))
             .finally(() => {
+                if (loadId !== card.loadId) return;
                 card.loading = false;
                 renderCard();
             });
@@ -721,28 +728,49 @@
         if (!state.data || !state.data.canManage || card.saving) return;
         const input = document.getElementById("em-name-input");
         const payload = {
+            request_id: String(++card.saveId),
             name: input ? input.value.trim().slice(0, NAME_MAX) : "",
             species: card.pick || state.data.species,
             hidden: Boolean(document.getElementById("em-hidden").checked),
         };
+        card.status = "";
+        card.pending = payload;
         card.saving = true;
         clearTimeout(card.savingTimer);
         card.savingTimer = setTimeout(() => {
-            card.saving = false;
+            if (card.pending !== payload) return;
+            finishSave();
+            card.status = tr("設定沒有存好，等一下再試");
             renderCard();
         }, SAVE_GUARD_MS);
         emit("mascot_settings", payload);
         renderCard();
     }
 
+    function finishSave() {
+        card.pending = null;
+        card.saving = false;
+        clearTimeout(card.savingTimer);
+    }
+
+    function resetRequests(resetSave = true) {
+        if (resetSave) finishSave();
+        card.loadId++;
+        card.loading = false;
+        card.detail = null;
+    }
+
     // --- DiscordExplore 呼叫的介面 ---
 
     function setSpace(guildId, data, userId) {
         const previous = state.guildId;
+        const previousUser = state.userId;
         state.guildId = guildId != null ? String(guildId) : null;
         state.userId = userId != null ? String(userId) : null;
+        const changed = previous !== state.guildId || previousUser !== state.userId;
+        resetRequests(changed);
         state.data = normalize(data && data.mascot, null);
-        if (previous !== state.guildId) closeCard();
+        if (changed) closeCard();
         state.greet = Boolean(state.data && state.data.mood === "lonely" && !state.data.hidden);
         state.needsPlace = Boolean(state.data);
         state.placeBy = Date.now() + 4000;
@@ -750,6 +778,7 @@
     }
 
     function clear() {
+        resetRequests();
         state.guildId = null;
         state.data = null;
         state.needsPlace = false;
@@ -765,6 +794,7 @@
 
     function onPetted(data) {
         if (!isCurrent(data)) return;
+        card.stateRevision++;
         const before = state.data;
         state.data = normalize(data.mascot, before);
         if (!state.data) return;
@@ -789,27 +819,38 @@
 
     function onState(data) {
         if (!isCurrent(data)) return;
+        card.stateRevision++;
         const before = state.data;
         state.data = normalize(data.mascot, before);
         if (!state.data) return;
         if (mascot && before && before.species !== state.data.species) mascot.setImage(SHEET, SPECIES[state.data.species].index);
         if (card.open && state.data.hidden && !state.data.canManage) closeCard();
-        if (card.saving) {
-            card.saving = false;
-            clearTimeout(card.savingTimer);
+        renderCard();
+    }
+
+    // Only the submitting socket receives this acknowledgement. A room-wide
+    // state update from another administrator must not finish our save.
+    function onSaved(data) {
+        const pending = card.pending;
+        if (!isCurrent(data) || !pending || pending.request_id !== data.request_id) return;
+        finishSave();
+        const input = document.getElementById("em-name-input");
+        const hidden = document.getElementById("em-hidden");
+        if (input && input.value.trim() === pending.name && hidden && hidden.checked === pending.hidden
+                && (!card.pick || card.pick === pending.species)) {
             card.pick = null;
             card.status = tr("已儲存");
-            // 換成伺服器存下來的名字（禁字過濾後）
-            const input = document.getElementById("em-name-input");
-            if (input) input.value = state.data.name || "";
+            input.value = data.mascot.name || "";
         }
         renderCard();
     }
 
     function onError(data) {
         if (!isCurrent(data)) return;
-        card.saving = false;
-        clearTimeout(card.savingTimer);
+        if (data.request_id) {
+            if (!card.pending || card.pending.request_id !== data.request_id) return;
+            finishSave();
+        }
         card.status = tr(ERRORS[data.code] || N_("吉祥物沒有反應，請再試一次"));
         if (!card.open) hint(card.status);
         renderCard();
@@ -819,6 +860,7 @@
         if (!isCurrent(data) || !state.data || data.minutes == null) return;
         const level = levelFromMinutes(data.minutes);
         if (level <= state.data.level) return;
+        card.stateRevision++;
         state.data.level = level;
         if (mascot && isVisible() && !state.data.hidden) {
             $gameTemp.requestBalloon(mascot, BALLOON.music);
@@ -843,6 +885,7 @@
         clear,
         onPetted,
         onState,
+        onSaved,
         onError,
         onGrowth,
         closeCard,

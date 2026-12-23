@@ -79,6 +79,14 @@
         return b.request(path);
     }
 
+    let navigation = 0;
+
+    function invalidateNavigation() {
+        navigation++;
+        card.busy = false;
+        card.loading = false;
+    }
+
     function enterSpace(space) {
         const b = bridge();
         if (!b || typeof b.enterSpace !== "function" || !space || !space.id) return;
@@ -91,12 +99,14 @@
 
     function randomVisit() {
         if (card.busy) return;
+        const generation = navigation;
         card.busy = true;
         card.status = "";
         renderCard();
         const from = currentGuildId();
         request(`/api/explore/directory/random${from && from !== "world" ? `?from=${encodeURIComponent(from)}` : ""}`)
             .then((data) => {
+                if (generation !== navigation || currentGuildId() !== from) return;
                 if (data && data.id) {
                     enterSpace({ id: String(data.id), name: data.name ? String(data.name) : "" });
                 } else {
@@ -105,11 +115,13 @@
                 }
             })
             .catch((error) => {
+                if (generation !== navigation) return;
                 console.warn("[ExploreStreet] random visit failed", error);
                 card.status = tr("沒有找到可以去的地方，請再試一次");
                 if (!card.open) hint(card.status);
             })
             .finally(() => {
+                if (generation !== navigation) return;
                 card.busy = false;
                 renderCard();
             });
@@ -280,25 +292,30 @@
     }
 
     function loadHomes() {
+        const generation = navigation;
         card.loading = true;
         card.error = false;
         renderCard();
         request("/api/explore/homes")
             .then((data) => {
+                if (generation !== navigation) return;
                 card.homes = ((data && data.rooms) || []).map(normalizeHome).filter(Boolean);
                 card.shared = Boolean(data && data.shared);
             })
             .catch((error) => {
+                if (generation !== navigation) return;
                 console.warn("[ExploreStreet] failed to load the rooms", error);
                 card.error = true;
             })
             .finally(() => {
+                if (generation !== navigation) return;
                 card.loading = false;
                 renderCard();
             });
     }
 
     function openHomes() {
+        invalidateNavigation();
         card.open = true;
         card.mode = "homes";
         card.status = "";
@@ -363,24 +380,29 @@
     }
 
     function loadDirectory() {
+        const generation = navigation;
         card.loading = true;
         card.error = false;
         renderCard();
         request("/api/explore/directory")
             .then((data) => {
+                if (generation !== navigation) return;
                 card.spaces = ((data && data.spaces) || []).map(normalizeSpace).filter(Boolean);
             })
             .catch((error) => {
+                if (generation !== navigation) return;
                 console.warn("[ExploreStreet] failed to load the directory", error);
                 card.error = true;
             })
             .finally(() => {
+                if (generation !== navigation) return;
                 card.loading = false;
                 renderCard();
             });
     }
 
     function openCard() {
+        invalidateNavigation();
         card.open = true;
         card.mode = "directory";
         card.status = "";
@@ -391,6 +413,7 @@
     }
 
     function closeCard() {
+        invalidateNavigation(); // RandomVisit can also be invoked without opening the card.
         if (!card.open) return;
         card.open = false;
         renderCard();

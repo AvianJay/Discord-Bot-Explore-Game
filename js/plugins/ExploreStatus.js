@@ -56,6 +56,8 @@
         mine: null, // 自己選的狀態；每次進房間都會再送一次
         lastSentAt: 0,
         sendTimer: null,
+        sequence: 0,
+        pendingId: null,
     };
     let picker = null; // 聊天面板裡的選擇列
 
@@ -92,7 +94,12 @@
         const b = bridge();
         if (!b || typeof b.emit !== "function" || !state.guildId) return;
         state.lastSentAt = Date.now();
-        b.emit("status_set", state.mine ? { preset: state.mine.preset, text: state.mine.text } : { preset: null, text: null });
+        state.pendingId = `${state.lastSentAt}-${++state.sequence}`;
+        b.emit("status_set", {
+            guild_id: state.guildId, request_id: state.pendingId,
+            preset: state.mine ? state.mine.preset : null,
+            text: state.mine ? state.mine.text : null,
+        });
     }
 
     function scheduleSend() {
@@ -104,6 +111,7 @@
 
     function setMine(status) {
         state.mine = normalize(status);
+        state.pendingId = null;
         scheduleSend();
         renderPicker();
     }
@@ -111,6 +119,9 @@
     // --- Socket 事件（DiscordExplore.js 已經確認是目前的房間） ---
 
     function onJoined(data) {
+        clearTimeout(state.sendTimer);
+        state.sendTimer = null;
+        state.pendingId = null;
         state.guildId = data && data.guild_id != null ? String(data.guild_id) : null;
         state.statuses.clear();
         if (state.mine) scheduleSend();
@@ -141,12 +152,22 @@
     function onStatus(data) {
         if (!data || data.user_id == null) return;
         const uid = String(data.user_id);
+        const mine = uid === String(myId());
+        if (mine) {
+            if (state.sendTimer || (data.request_id || null) !== state.pendingId) return;
+            state.pendingId = null;
+        }
         const status = normalize(data.status);
         if (status) state.statuses.set(uid, status);
         else state.statuses.delete(uid);
-        const me = myId();
-        // 自己的：記下伺服器過濾後的文字；之後還有沒送出的選擇時不要蓋掉
-        if (me && uid === String(me) && !state.sendTimer) state.mine = status;
+        if (mine) state.mine = status;
+        renderPicker();
+    }
+
+    function onRetry(data) {
+        if (!state.pendingId || data.request_id !== state.pendingId || String(data.guild_id) !== state.guildId) return;
+        state.pendingId = null;
+        state.sendTimer = setTimeout(flush, Math.max(SEND_GAP_MS, Number(data.retry_ms) || 0));
         renderPicker();
     }
 
@@ -279,7 +300,7 @@
         }
         const me = myId();
         const confirmed = me ? state.statuses.get(String(me)) || null : null;
-        const shown = state.sendTimer ? state.mine : (confirmed || null);
+        const shown = state.sendTimer || state.pendingId ? state.mine : (confirmed || null);
         picker.querySelector("#es-heading").textContent = tr("狀態");
         const current = picker.querySelector("#es-current");
         current.textContent = shown ? labelFor(shown) : tr("還沒有設定");
@@ -302,12 +323,13 @@
         onUserJoined,
         onUserLeft,
         onStatus,
+        onRetry,
         onChatPanel: (anchor) => buildPicker(anchor),
         // 測試與除錯用：目前的狀態
         snapshot: () => ({
             guildId: state.guildId,
             mine: state.mine ? { ...state.mine } : null,
-            pending: Boolean(state.sendTimer),
+            pending: Boolean(state.sendTimer || state.pendingId),
             statuses: Object.fromEntries([...state.statuses].map(([uid, status]) => [uid, { ...status }])),
             labels: Object.fromEntries([...state.statuses].map(([uid, status]) => [uid, labelFor(status)])),
         }),
