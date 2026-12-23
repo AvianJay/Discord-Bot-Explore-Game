@@ -166,6 +166,9 @@
     let exploreAuthToken = null;
     let socket = null;
     let currentGuildId = null;
+    // Anonymous, page-local navigation ID. Socket retries reuse the same visit.
+    const launchNonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    let visitSequence = 0;
     let isWorldMap = false;
     let otherPlayers = {}; // userId -> { character: Game_Character, sprite: Sprite_Character|null, skin_id: string|null }
     let remotePlayerStates = {}; // userId -> latest server snapshot
@@ -327,7 +330,8 @@
 
     function buildJoinPayload() {
         const payload = {
-            guild_id: currentGuildId
+            guild_id: currentGuildId,
+            visit_id: `${launchNonce}-${visitSequence}`,
         };
         const mapId = getCurrentMapId();
         if (mapId != null) {
@@ -1023,6 +1027,7 @@
         socket.on('error', (data) => {
             console.error("Socket error:", data);
             if (!data) return;
+            if (data.guild_id != null && String(data.guild_id) !== currentGuildId) return;
             if (data.message === 'Membership required') {
                 handleMembershipRequired(data);
             } else if (data.message === 'Forbidden' || data.message === 'Server not enabled') {
@@ -1591,6 +1596,7 @@
     function setCurrentRoom(guildId) {
         const next = guildId == null ? null : String(guildId);
         if (next === currentGuildId) return;
+        visitSequence++;
         currentGuildId = next;
         isWorldMap = next === 'world';
         currentGuildName = currentGuildIcon = null;

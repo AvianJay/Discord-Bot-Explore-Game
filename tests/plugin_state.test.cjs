@@ -8,6 +8,30 @@ const vm = require("node:vm");
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+test("each room visit keeps one opaque ID across reconnects, not across trips", () => {
+    const source = fs.readFileSync(path.join(__dirname, "..", "js", "plugins", "DiscordExplore.js"), "utf8");
+    const section = (from, to) => {
+        const start = source.indexOf(from);
+        const end = source.indexOf(to, start);
+        assert.ok(start >= 0 && end > start);
+        return source.slice(start, end);
+    };
+    const ui = { document: { getElementById: () => null }, $gamePlayer: null, getCurrentMapId: () => 2 };
+    vm.runInNewContext(
+        section("let currentGuildId = null;", "let isWorldMap") +
+        section("function buildJoinPayload()", "function emitJoinCurrentGuild()") +
+        section("function _clearChatMessagesDOM()", "function _sendChatFromInput()"), ui,
+    );
+    ui.setCurrentRoom("111");
+    const first = ui.buildJoinPayload();
+    assert.match(first.visit_id, /^[a-zA-Z0-9_-]{1,64}$/);
+    ui.setCurrentRoom("111");
+    assert.equal(ui.buildJoinPayload().visit_id, first.visit_id);
+    ui.setCurrentRoom("world");
+    ui.setCurrentRoom("111");
+    assert.notEqual(ui.buildJoinPayload().visit_id, first.visit_id);
+});
+
 function plugin(name, setup = "") {
     const sent = [], entered = [], requests = [], timers = new Set();
     const elements = { "eb-input": { value: "", blur() {} } };
